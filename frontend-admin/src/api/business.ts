@@ -4,6 +4,8 @@ export const roomApi = {
   getMyRoom: () => api.get('/admin/room'),
   create: (params: Record<string, string>) =>
     api.post('/admin/room', null, { params }),
+  update: (id: number, videoUrl: string) =>
+    api.put(`/admin/room/${id}`, null, { params: { videoUrl } }),
   start: (id: number) => api.post(`/admin/room/${id}/start`),
   stop: (id: number) => api.post(`/admin/room/${id}/stop`),
 }

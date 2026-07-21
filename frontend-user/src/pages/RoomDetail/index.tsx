@@ -157,9 +157,14 @@ export default function RoomDetailPage() {
       {/* 视频区 */}
       <div style={{ width: '100%', maxWidth: 750, margin: '0 auto' }}>
         {room?.videoUrl ? (
-          <video src={room.videoUrl} controls autoPlay loop muted playsInline crossOrigin="anonymous"
-            onError={() => message.warning('视频加载失败，请检查视频地址')}
-            style={{ width: '100%', display: 'block', background: '#000', borderRadius: '0 0 12px 12px' }} />
+          <div>
+            <video src={room.videoUrl} controls autoPlay loop muted playsInline
+              onError={() => message.warning('视频加载失败。请使用 .mp4 直链（如 http://vjs.zencdn.net/v/oceans.mp4），不支持短链接或网页地址')}
+              style={{ width: '100%', display: 'block', background: '#000', borderRadius: '0 0 12px 12px', minHeight: 240 }} />
+            <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.3)', padding: '4px 8px', wordBreak: 'break-all' }}>
+              当前视频源: {room.videoUrl}
+            </div>
+          </div>
         ) : (
           <div style={{
             height: 240, background: 'linear-gradient(180deg, #1a1a2e 0%, #0f3460 100%)',
