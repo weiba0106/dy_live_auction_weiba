@@ -10,6 +10,7 @@ import com.dy.liveauction.service.auction.dto.BidResultVO;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicationResult;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
 import com.dy.liveauction.service.auction.ws.AuctionWsBroadcaster;
+import com.dy.liveauction.service.auction.ws.dto.AuctionEventMessage;
 import com.dy.liveauction.service.auction.ws.dto.BidUpdateMessage;
 import com.dy.liveauction.service.cache.CacheService;
 import com.dy.liveauction.service.registration.AuctionRegistrationService;
@@ -69,7 +70,38 @@ class RedisBidServiceTest {
         verify(broadcaster).broadcastBidUpdate(eq(5L), messageCaptor.capture());
         assertThat(messageCaptor.getValue().getPrice()).isEqualByComparingTo("850.00");
         assertThat(messageCaptor.getValue().getCount()).isEqualTo(3);
+        assertThat(messageCaptor.getValue().getBidder()).isNull();
+        assertThat(messageCaptor.getValue().getBidderId()).isEqualTo(9L);
+        assertThat(messageCaptor.getValue().getSold()).isFalse();
+        assertThat(messageCaptor.getValue().getStatus()).isEqualTo(2);
+        assertThat(messageCaptor.getValue().getVersion()).isEqualTo(4L);
         verifyNoInteractions(itemMapper, bidMapper, userMapper);
+    }
+
+    @Test
+    void soldBidBroadcastsSoldStateInBidUpdateAndAuctionEvent() {
+        RedisBidAdjudicationResult sold = acceptedResult(false);
+        sold.setSold(true);
+        when(adjudicator.adjudicate(eq(7L), eq(9L), eq(new BigDecimal("850.00")),
+                any(LocalDateTime.class), eq("req-sold"))).thenReturn(sold);
+
+        service.placeBid(7L, 9L, new BigDecimal("850.00"), "req-sold");
+
+        ArgumentCaptor<BidUpdateMessage> bidCaptor = ArgumentCaptor.forClass(BidUpdateMessage.class);
+        verify(broadcaster).broadcastBidUpdate(eq(5L), bidCaptor.capture());
+        assertThat(bidCaptor.getValue().getBidderId()).isEqualTo(9L);
+        assertThat(bidCaptor.getValue().getSold()).isTrue();
+        assertThat(bidCaptor.getValue().getStatus()).isEqualTo(4);
+        assertThat(bidCaptor.getValue().getVersion()).isEqualTo(4L);
+
+        ArgumentCaptor<AuctionEventMessage> eventCaptor =
+                ArgumentCaptor.forClass(AuctionEventMessage.class);
+        verify(broadcaster).broadcastAuctionEvent(eq(5L), eventCaptor.capture());
+        assertThat(eventCaptor.getValue().getEvent()).isEqualTo("SOLD");
+        assertThat(eventCaptor.getValue().getItemId()).isEqualTo(7L);
+        assertThat(eventCaptor.getValue().getStatus()).isEqualTo(4);
+        assertThat(eventCaptor.getValue().getVersion()).isEqualTo(4L);
+        assertThat(eventCaptor.getValue().getFinalPrice()).isEqualByComparingTo("850.00");
     }
 
     @Test

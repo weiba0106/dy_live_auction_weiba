@@ -5,6 +5,7 @@ import com.dy.liveauction.common.exception.ErrorCode;
 import com.dy.liveauction.dao.entity.AuctionItem;
 import lombok.RequiredArgsConstructor;
 import org.redisson.api.RMap;
+import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
@@ -230,6 +231,23 @@ public class RedisBidAdjudicator {
                 parseLong(state.get("version"), 0L));
     }
 
+    public List<Long> getDueAuctionIds(LocalDateTime now) {
+        RScoredSortedSet<String> endSchedule = redissonClient.getScoredSortedSet(
+                endZSetKey(), StringCodec.INSTANCE);
+        Collection<String> dueIds = endSchedule
+                .valueRange(0D, true, (double) toMillis(now), true);
+        List<Long> result = new ArrayList<>(dueIds.size());
+        for (String dueId : dueIds) {
+            result.add(Long.valueOf(dueId));
+        }
+        return result;
+    }
+
+    public void removeEndSchedule(Long itemId) {
+        redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE)
+                .remove(String.valueOf(itemId));
+    }
+
     public RedisBidAdjudicationResult adjudicate(
             Long itemId, Long userId, BigDecimal amount, LocalDateTime now, String requestId) {
         long amountCents = toCents(amount);
@@ -257,8 +275,7 @@ public class RedisBidAdjudicator {
         redissonClient.getScoredSortedSet(rankingKey(itemId), StringCodec.INSTANCE).delete();
         redissonClient.getSet(registrantsKey(itemId), StringCodec.INSTANCE).delete();
         redissonClient.getBucket(requestKey(itemId), StringCodec.INSTANCE).delete();
-        redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE)
-                .remove(String.valueOf(itemId));
+        removeEndSchedule(itemId);
     }
 
     public void markClosed(Long itemId, int status) {
@@ -266,8 +283,7 @@ public class RedisBidAdjudicator {
         if (map.isExists()) {
             map.put("status", String.valueOf(status));
         }
-        redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE)
-                .remove(String.valueOf(itemId));
+        removeEndSchedule(itemId);
     }
 
     public boolean isCurrentVersion(Long itemId, Long version) {

@@ -1,42 +1,46 @@
 package com.dy.liveauction.service.auction.scheduler;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.dy.liveauction.dao.entity.AuctionItem;
-import com.dy.liveauction.dao.mapper.AuctionItemMapper;
-import com.dy.liveauction.service.auction.impl.AuctionServiceImpl;
+import com.dy.liveauction.common.enums.AuctionStatus;
+import com.dy.liveauction.service.auction.AuctionService;
+import com.dy.liveauction.service.auction.redis.RedisAuctionSnapshot;
+import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
-import java.util.List;
 
 /**
- * 竞拍结束扫描 —— 每秒扫描一次，找出到期的竞拍并结束
+ * 竞拍结束扫描 —— Redis 结束队列和实时快照是结束时间权威。
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AuctionScheduler {
 
-    private final AuctionItemMapper auctionItemMapper;
-    private final AuctionServiceImpl auctionService;
+    private final RedisBidAdjudicator redisBidAdjudicator;
+    private final AuctionService auctionService;
 
     @Scheduled(fixedRate = 1000)
     public void scanEndingAuctions() {
-        List<AuctionItem> endingItems = auctionItemMapper.selectList(
-                new LambdaQueryWrapper<AuctionItem>()
-                        .eq(AuctionItem::getStatus, 2)  // 竞拍中
-                        .le(AuctionItem::getActualEndTime, LocalDateTime.now())  // 到期的
-        );
-
-        for (AuctionItem item : endingItems) {
+        LocalDateTime now = LocalDateTime.now();
+        for (Long itemId : redisBidAdjudicator.getDueAuctionIds(now)) {
             try {
-                auctionService.endAuction(item.getId());
-                log.info("定时结束竞拍: itemId={}, 赢家={}", item.getId(), item.getWinnerId());
+                RedisAuctionSnapshot snapshot = redisBidAdjudicator.getSnapshot(itemId);
+                if (snapshot == null
+                        || snapshot.status() == null
+                        || snapshot.status() != AuctionStatus.ACTIVE.getCode()) {
+                    redisBidAdjudicator.removeEndSchedule(itemId);
+                    continue;
+                }
+                if (snapshot.actualEndTime() == null || snapshot.actualEndTime().isAfter(now)) {
+                    continue;
+                }
+                auctionService.endAuction(itemId);
+                log.info("Redis 到期结束竞拍: itemId={}, version={}", itemId, snapshot.version());
             } catch (Exception e) {
-                log.error("结束竞拍失败: itemId={}", item.getId(), e);
+                log.error("结束竞拍失败: itemId={}", itemId, e);
             }
         }
     }

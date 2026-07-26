@@ -25,8 +25,16 @@ public class BidUpdateMessage {
     private BigDecimal price;
     /** 出价者昵称 */
     private String bidder;
+    /** 出价者ID */
+    private Long bidderId;
     /** 总出价次数 */
     private int count;
     /** 拍品ID */
     private Long itemId;
+    /** 是否已达到封顶价并成交 */
+    private Boolean sold;
+    /** 竞拍状态 */
+    private Integer status;
+    /** Redis 状态版本 */
+    private Long version;
 }

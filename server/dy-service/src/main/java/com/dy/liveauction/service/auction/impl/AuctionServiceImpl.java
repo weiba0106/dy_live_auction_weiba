@@ -237,7 +237,7 @@ public class AuctionServiceImpl implements AuctionService {
         } catch (BizException e) {
             throw e;
         } catch (RuntimeException e) {
-            log.error("Redis Lua 出价裁决不可用: itemId={}, userId={}", itemId, userId, e);
+            log.debug("Redis Lua 出价裁决不可用: itemId={}, userId={}", itemId, userId);
             throw bidServiceUnavailable();
         }
         if (!result.isDuplicate()) {
@@ -279,17 +279,39 @@ public class AuctionServiceImpl implements AuctionService {
 
     private void broadcastAcceptedBid(RedisBidAdjudicationResult result) {
         try {
-            broadcaster.broadcastBidUpdate(result.getRoomId(),
-                    new BidUpdateMessage("BID", result.getAmount(), String.valueOf(result.getUserId()),
-                            result.getBidCount(), result.getItemId()));
+            BidUpdateMessage bidUpdate = new BidUpdateMessage();
+            bidUpdate.setType("BID");
+            bidUpdate.setPrice(result.getAmount());
+            bidUpdate.setBidder(null);
+            bidUpdate.setBidderId(result.getUserId());
+            bidUpdate.setCount(result.getBidCount());
+            bidUpdate.setItemId(result.getItemId());
+            bidUpdate.setSold(result.isSold());
+            bidUpdate.setStatus(result.isSold() ? 4 : 2);
+            bidUpdate.setVersion(result.getVersion());
+            broadcaster.broadcastBidUpdate(result.getRoomId(), bidUpdate);
             if (result.isDelayed()) {
                 AuctionEventMessage delayed = new AuctionEventMessage();
                 delayed.setEvent("DELAYED");
                 delayed.setItemId(result.getItemId());
+                delayed.setStatus(result.isSold() ? 4 : 2);
+                delayed.setVersion(result.getVersion());
                 if (result.getActualEndTime() != null) {
                     delayed.setNewEndTime(result.getActualEndTime().toString());
                 }
                 broadcaster.broadcastAuctionEvent(result.getRoomId(), delayed);
+            }
+            if (result.isSold()) {
+                AuctionEventMessage sold = new AuctionEventMessage();
+                sold.setEvent("SOLD");
+                sold.setItemId(result.getItemId());
+                sold.setStatus(4);
+                sold.setVersion(result.getVersion());
+                sold.setFinalPrice(result.getAmount());
+                if (result.getActualEndTime() != null) {
+                    sold.setNewEndTime(result.getActualEndTime().toString());
+                }
+                broadcaster.broadcastAuctionEvent(result.getRoomId(), sold);
             }
             if (result.getOldBidderId() != null
                     && !result.getOldBidderId().equals(result.getUserId())) {

@@ -18,6 +18,7 @@ import com.dy.liveauction.service.registration.dto.RegistrationVO;
 import lombok.RequiredArgsConstructor;
 import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RedissonClient;
+import org.redisson.client.codec.StringCodec;
 import org.springframework.web.bind.annotation.*;
 
 import javax.servlet.http.HttpServletRequest;
@@ -115,7 +116,8 @@ public class AuctionUserController {
     @GetMapping("/auction/{id}/ranking")
     public Result<List<Map<String, Object>>> ranking(@PathVariable Long id) {
         RScoredSortedSet<String> set =
-                redissonClient.getScoredSortedSet(RedisBidAdjudicator.rankingKey(id));
+                redissonClient.getScoredSortedSet(
+                        RedisBidAdjudicator.rankingKey(id), StringCodec.INSTANCE);
         Collection<String> topIds = set.valueRangeReversed(0, 19);
         List<Map<String, Object>> list = new ArrayList<>();
         int rank = 1;
@@ -125,7 +127,9 @@ public class AuctionUserController {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("rank", rank++);
             m.put("userId", Long.valueOf(userId));
-            m.put("amount", BigDecimal.valueOf(score));
+            m.put("amount", BigDecimal.valueOf(score)
+                    .movePointLeft(2)
+                    .setScale(2));
             list.add(m);
         }
         return Result.ok(list);

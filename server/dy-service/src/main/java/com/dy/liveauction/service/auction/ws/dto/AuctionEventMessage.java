@@ -23,4 +23,8 @@ public class AuctionEventMessage {
     private java.math.BigDecimal finalPrice;
     /** 拍品ID */
     private Long itemId;
+    /** 竞拍状态 */
+    private Integer status;
+    /** Redis 状态版本 */
+    private Long version;
 }

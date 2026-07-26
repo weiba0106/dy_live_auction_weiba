@@ -4,6 +4,7 @@ import com.dy.liveauction.common.exception.BizException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
@@ -117,5 +118,22 @@ class RedisBidAdjudicatorTest {
                 7L, 9L, new BigDecimal("850.00"), LocalDateTime.now(), "req-1"))
                 .isInstanceOf(BizException.class)
                 .hasMessage("未报名或报名已失效，无法出价");
+    }
+
+    @Test
+    void dueAuctionLookupUsesSharedEndScheduleAndEpochMillis() {
+        LocalDateTime now = LocalDateTime.of(2026, 7, 26, 20, 30);
+        long nowMs = now.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        RScoredSortedSet<String> endSchedule = mock(RScoredSortedSet.class);
+        doReturn(endSchedule).when(redissonClient).getScoredSortedSet(
+                "auction:{auction}:end:zset", StringCodec.INSTANCE);
+        when(endSchedule.valueRange(0D, true, (double) nowMs, true))
+                .thenReturn(List.of("7"));
+
+        List<Long> dueIds = adjudicator.getDueAuctionIds(now);
+
+        assertThat(dueIds).containsExactly(7L);
+        verify(redissonClient).getScoredSortedSet(
+                "auction:{auction}:end:zset", StringCodec.INSTANCE);
     }
 }
