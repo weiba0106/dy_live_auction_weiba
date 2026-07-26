@@ -16,6 +16,9 @@ public class DepositCalculator {
             throw new BizException(400, "起拍价不得低于 0.10 元");
         }
         BigDecimal rate = depositRate == null ? DEFAULT_RATE : depositRate;
+        if (rate.compareTo(DEFAULT_RATE) != 0) {
+            throw new BizException(400, "保证金比例必须为 0.1000");
+        }
         return startPrice.multiply(rate).setScale(2, RoundingMode.HALF_UP);
     }
 }

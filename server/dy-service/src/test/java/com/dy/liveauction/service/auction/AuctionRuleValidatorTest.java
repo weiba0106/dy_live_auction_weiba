@@ -33,6 +33,11 @@ class AuctionRuleValidatorTest {
                 .hasMessageContaining("封顶价");
     }
 
+    @Test
+    void acceptsCapEqualToFirstLegalBid() {
+        validator.validate(money("100"), money("10"), money("110"));
+    }
+
     private BigDecimal money(String value) {
         return new BigDecimal(value);
     }

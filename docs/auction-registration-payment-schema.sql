@@ -1,6 +1,7 @@
 -- Additive schema for a fresh installation after docs/init.sql.
 ALTER TABLE auction_items ADD COLUMN deposit_rate DECIMAL(5,4) NOT NULL DEFAULT 0.1000,
-    ADD COLUMN redis_version BIGINT NOT NULL DEFAULT 0;
+    ADD COLUMN redis_version BIGINT NOT NULL DEFAULT 0,
+    ADD CONSTRAINT chk_auction_items_deposit_rate CHECK (deposit_rate = 0.1000);
 ALTER TABLE bids ADD COLUMN request_id VARCHAR(64) NOT NULL,
     ADD COLUMN redis_version BIGINT NOT NULL DEFAULT 0,
     ADD UNIQUE KEY uk_bids_request_id (request_id),
@@ -23,7 +24,8 @@ CREATE TABLE IF NOT EXISTS auction_registrations (
     UNIQUE KEY uk_auction_registrations_no (registration_no),
     UNIQUE KEY uk_auction_registrations_item_user (item_id, user_id),
     INDEX idx_auction_registrations_user_status (user_id, status),
-    INDEX idx_auction_registrations_item_status (item_id, status)
+    INDEX idx_auction_registrations_item_status (item_id, status),
+    CONSTRAINT chk_auction_registrations_deposit_rate CHECK (deposit_rate = 0.1000)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS fund_flows (

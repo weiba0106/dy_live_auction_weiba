@@ -15,8 +15,10 @@ class DepositCalculatorTest {
 
     @Test
     void calculatesTenPercentUsingCurrencyRounding() {
-        assertThat(calculator.calculate(new BigDecimal("800.00"), new BigDecimal("0.1000")))
+        BigDecimal deposit = calculator.calculate(new BigDecimal("800.00"), new BigDecimal("0.1000"));
+        assertThat(deposit)
                 .isEqualByComparingTo("80.00");
+        assertThat(deposit.scale()).isEqualTo(2);
         assertThat(calculator.calculate(new BigDecimal("10.05"), new BigDecimal("0.1000")))
                 .isEqualByComparingTo("1.01");
     }
@@ -25,6 +27,13 @@ class DepositCalculatorTest {
     void usesTheDefaultRateWhenNoRateIsProvided() {
         assertThat(calculator.calculate(new BigDecimal("200.00"), null))
                 .isEqualByComparingTo("20.00");
+    }
+
+    @Test
+    void rejectsAnyRateOtherThanTheFixedTenPercentRate() {
+        assertThatThrownBy(() -> calculator.calculate(new BigDecimal("100.00"), new BigDecimal("0.2000")))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("保证金比例");
     }
 
     @Test
