@@ -43,8 +43,9 @@ public class AuctionUserController {
 
     /** 竞拍详情 */
     @GetMapping("/auction/{id}")
-    public Result<AuctionDetailVO> detail(@PathVariable Long id) {
-        return Result.ok(auctionService.getDetail(id));
+    public Result<AuctionDetailVO> detail(@PathVariable Long id, HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("userId");
+        return Result.ok(userId == null ? auctionService.getDetail(id) : auctionService.getDetail(id, userId));
     }
 
     /** 出价 */
@@ -65,6 +66,7 @@ public class AuctionUserController {
     }
 
     @GetMapping("/auction/{id}/registration")
+    /** Returns 200 with null data when the authenticated user has not registered. */
     public Result<RegistrationVO> registration(@PathVariable Long id, HttpServletRequest request) {
         Long userId = (Long) request.getAttribute("userId");
         if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);

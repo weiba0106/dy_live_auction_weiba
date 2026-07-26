@@ -19,6 +19,8 @@ public interface AuctionService {
     /** 查看竞拍详情 */
     AuctionDetailVO getDetail(Long itemId);
 
+    AuctionDetailVO getDetail(Long itemId, Long userId);
+
     /** 某直播间下竞拍中的商品列表 */
     List<AuctionDetailVO> listByRoom(Long roomId);
 

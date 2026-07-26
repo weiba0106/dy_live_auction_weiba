@@ -120,7 +120,7 @@ public class AuctionRegistrationServiceImpl implements AuctionRegistrationServic
 
     private void runAfterCommit(Runnable action) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            action.run();
+            log.warn("报名后的 Redis 同步被跳过：当前没有活动事务同步");
             return;
         }
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

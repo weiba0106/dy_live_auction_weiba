@@ -14,10 +14,13 @@ import com.dy.liveauction.service.fund.DepositCalculator;
 import com.dy.liveauction.service.registration.dto.RegistrationVO;
 import com.dy.liveauction.service.registration.impl.AuctionRegistrationServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -43,6 +46,13 @@ class AuctionRegistrationServiceImplTest {
         redisBidAdjudicator = mock(RedisBidAdjudicator.class);
         service = new AuctionRegistrationServiceImpl(itemMapper, registrationMapper, fundFlowMapper,
                 userMapper, new DepositCalculator(), redisBidAdjudicator);
+    }
+
+    @AfterEach
+    void clearTransactionSynchronization() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test
@@ -98,6 +108,32 @@ class AuctionRegistrationServiceImplTest {
         assertThatThrownBy(() -> service.register(7L, 9L)).isInstanceOf(BizException.class);
 
         verify(userMapper, never()).freezeDeposit(anyLong(), any());
+    }
+
+    @Test
+    void registerDefersRedisRegistrantSyncUntilAfterCommit() {
+        when(itemMapper.selectByIdForUpdate(7L)).thenReturn(pendingItem("800.00"));
+        when(userMapper.freezeDeposit(9L, new BigDecimal("80.00"))).thenReturn(1);
+        TransactionSynchronizationManager.initSynchronization();
+
+        service.register(7L, 9L);
+
+        verify(redisBidAdjudicator, never()).addRegistrant(anyLong(), anyLong());
+        for (TransactionSynchronization synchronization : TransactionSynchronizationManager.getSynchronizations()) {
+            synchronization.afterCommit();
+        }
+        verify(redisBidAdjudicator).addRegistrant(7L, 9L);
+    }
+
+    @Test
+    void registerWithoutTransactionSynchronizationNeverWritesRedisEarly() {
+        when(itemMapper.selectByIdForUpdate(7L)).thenReturn(pendingItem("800.00"));
+        when(userMapper.freezeDeposit(9L, new BigDecimal("80.00"))).thenReturn(1);
+
+        RegistrationVO result = service.register(7L, 9L);
+
+        assertThat(result.getRegistrationNo()).isEqualTo("REG:7:9");
+        verify(redisBidAdjudicator, never()).addRegistrant(anyLong(), anyLong());
     }
 
     private AuctionItem pendingItem(String startPrice) {

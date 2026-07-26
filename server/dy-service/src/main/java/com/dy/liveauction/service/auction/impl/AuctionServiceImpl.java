@@ -95,8 +95,7 @@ public class AuctionServiceImpl implements AuctionService {
     @Override
     @Transactional
     public void updateAuction(Long itemId, AuctionCreateRequest req) {
-        AuctionItem item = mustGet(itemId);
-        if (item.getStatus() != 1) throw new BizException(400, "只有待开始的竞拍可以修改规则");
+        AuctionItem item = requirePendingForUpdate(itemId);
         BigDecimal startPrice = req.getStartPrice() != null ? req.getStartPrice() : item.getStartPrice();
         BigDecimal incrementAmount = req.getIncrementAmount() != null ? req.getIncrementAmount() : item.getIncrementAmount();
         BigDecimal maxPrice = req.getMaxPrice() != null ? req.getMaxPrice() : item.getMaxPrice();
@@ -491,6 +490,20 @@ public class AuctionServiceImpl implements AuctionService {
         return "[\"" + trimmed + "\"]";
     }
 
+    @Override
+    public AuctionDetailVO getDetail(Long itemId, Long userId) {
+        AuctionDetailVO detail = toDetail(mustGet(itemId));
+        if (userId == null) return detail;
+
+        com.dy.liveauction.service.registration.dto.RegistrationVO registration = registrationService.get(itemId, userId);
+        if (registration != null) {
+            detail.setRegistered(true);
+            detail.setRegistrationStatus(registration.getStatus());
+            detail.setDepositAmount(registration.getDepositAmount());
+        }
+        return detail;
+    }
+
     private AuctionDetailVO toDetail(AuctionItem item) {
         AuctionDetailVO detail = AuctionDetailVO.from(item);
         detail.setRegistrationCount(registrationService.count(item.getId()));
@@ -509,6 +522,15 @@ public class AuctionServiceImpl implements AuctionService {
     private boolean moneyChanged(BigDecimal persisted, BigDecimal requested) {
         if (persisted == null || requested == null) return persisted != requested;
         return persisted.compareTo(requested) != 0;
+    }
+
+    private AuctionItem requirePendingForUpdate(Long itemId) {
+        AuctionItem item = auctionItemMapper.selectByIdForUpdate(itemId);
+        if (item == null) throw new BizException(ErrorCode.AUCTION_NOT_FOUND);
+        if (item.getStatus() == null || item.getStatus() != 1) {
+            throw new BizException(400, "只有待开始的竞拍可以修改规则");
+        }
+        return item;
     }
 
     private AuctionItem mustGet(Long itemId) {
