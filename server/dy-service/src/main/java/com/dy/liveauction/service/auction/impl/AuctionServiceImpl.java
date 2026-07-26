@@ -14,6 +14,7 @@ import com.dy.liveauction.dao.mapper.BidMapper;
 import com.dy.liveauction.dao.mapper.LiveRoomMapper;
 import com.dy.liveauction.dao.mapper.UserMapper;
 import com.dy.liveauction.service.auction.AuctionService;
+import com.dy.liveauction.service.auction.AuctionRuleValidator;
 import com.dy.liveauction.service.auction.dto.AuctionCreateRequest;
 import com.dy.liveauction.service.auction.dto.AuctionDetailVO;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicationResult;
@@ -25,6 +26,8 @@ import com.dy.liveauction.service.auction.ws.dto.BidUpdateMessage;
 import com.dy.liveauction.service.auction.ws.dto.OutbidMessage;
 import com.dy.liveauction.service.cache.CacheService;
 import com.dy.liveauction.service.event.AuctionStatusChangeEvent;
+import com.dy.liveauction.service.fund.DepositCalculator;
+import com.dy.liveauction.service.registration.AuctionRegistrationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RLock;
@@ -58,10 +61,13 @@ public class AuctionServiceImpl implements AuctionService {
     private final RedisBidAdjudicator redisBidAdjudicator;
     private final AuctionStateMachine stateMachine = new AuctionStateMachine();
     private final ApplicationEventPublisher eventPublisher;
+    private final AuctionRuleValidator auctionRuleValidator;
+    private final AuctionRegistrationService registrationService;
 
     @Override
     @Transactional
     public AuctionItem createAuction(Long merchantId, AuctionCreateRequest req) {
+        auctionRuleValidator.validate(req.getStartPrice(), req.getIncrementAmount(), req.getMaxPrice());
         LiveRoom room = liveRoomMapper.selectById(req.getRoomId());
         if (room == null) throw new BizException(404, "直播间不存在");
         if (!room.getMerchantId().equals(merchantId)) throw new BizException(403, "无权在此直播间发布竞拍");
@@ -74,6 +80,7 @@ public class AuctionServiceImpl implements AuctionService {
         item.setDescription(req.getDescription());
         item.setImages(toJsonArray(req.getImages()));
         item.setStartPrice(req.getStartPrice() != null ? req.getStartPrice() : BigDecimal.ZERO);
+        item.setDepositRate(DepositCalculator.DEFAULT_RATE);
         item.setIncrementAmount(req.getIncrementAmount());
         item.setMaxPrice(req.getMaxPrice());
         item.setDurationMinutes(req.getDurationMinutes());
@@ -90,14 +97,24 @@ public class AuctionServiceImpl implements AuctionService {
     public void updateAuction(Long itemId, AuctionCreateRequest req) {
         AuctionItem item = mustGet(itemId);
         if (item.getStatus() != 1) throw new BizException(400, "只有待开始的竞拍可以修改规则");
+        BigDecimal startPrice = req.getStartPrice() != null ? req.getStartPrice() : item.getStartPrice();
+        BigDecimal incrementAmount = req.getIncrementAmount() != null ? req.getIncrementAmount() : item.getIncrementAmount();
+        BigDecimal maxPrice = req.getMaxPrice() != null ? req.getMaxPrice() : item.getMaxPrice();
+        Integer durationMinutes = req.getDurationMinutes() != null ? req.getDurationMinutes() : item.getDurationMinutes();
+        Integer delaySeconds = req.getDelaySeconds() != null ? req.getDelaySeconds() : item.getDelaySeconds();
+        auctionRuleValidator.validate(startPrice, incrementAmount, maxPrice);
+        if (registrationService.count(itemId) > 0 && rulesChanged(item, startPrice, incrementAmount,
+                maxPrice, durationMinutes, delaySeconds)) {
+            throw new BizException(409, "已有用户报名，起拍价和竞拍规则不可修改");
+        }
         item.setName(req.getName());
         item.setDescription(req.getDescription());
         item.setImages(toJsonArray(req.getImages()));
-        item.setStartPrice(req.getStartPrice() != null ? req.getStartPrice() : item.getStartPrice());
-        item.setIncrementAmount(req.getIncrementAmount());
-        item.setMaxPrice(req.getMaxPrice());
-        item.setDurationMinutes(req.getDurationMinutes());
-        item.setDelaySeconds(req.getDelaySeconds() != null ? req.getDelaySeconds() : item.getDelaySeconds());
+        item.setStartPrice(startPrice);
+        item.setIncrementAmount(incrementAmount);
+        item.setMaxPrice(maxPrice);
+        item.setDurationMinutes(durationMinutes);
+        item.setDelaySeconds(delaySeconds);
         auctionItemMapper.updateById(item);
         runAfterCommit(() -> invalidateAuctionCaches(item));
     }
@@ -106,7 +123,7 @@ public class AuctionServiceImpl implements AuctionService {
     public AuctionDetailVO getDetail(Long itemId) {
         return cacheService.getOrLoad("cache:item:" + itemId,
                 AuctionDetailVO.class, Duration.ofSeconds(2),
-                () -> AuctionDetailVO.from(mustGet(itemId)));
+                () -> toDetail(mustGet(itemId)));
     }
 
     @Override
@@ -118,7 +135,7 @@ public class AuctionServiceImpl implements AuctionService {
                                 new LambdaQueryWrapper<AuctionItem>()
                                         .eq(AuctionItem::getRoomId, roomId)
                                         .orderByDesc(AuctionItem::getId))
-                        .stream().map(AuctionDetailVO::from).collect(Collectors.toList()));
+                        .stream().map(this::toDetail).collect(Collectors.toList()));
     }
 
     @Override
@@ -127,7 +144,7 @@ public class AuctionServiceImpl implements AuctionService {
                         new LambdaQueryWrapper<AuctionItem>()
                                 .eq(AuctionItem::getMerchantId, merchantId)
                                 .orderByDesc(AuctionItem::getId))
-                .convert(AuctionDetailVO::from);
+                .convert(this::toDetail);
     }
 
     @Override
@@ -472,6 +489,26 @@ public class AuctionServiceImpl implements AuctionService {
         String trimmed = images.trim();
         if (trimmed.startsWith("[")) return trimmed;
         return "[\"" + trimmed + "\"]";
+    }
+
+    private AuctionDetailVO toDetail(AuctionItem item) {
+        AuctionDetailVO detail = AuctionDetailVO.from(item);
+        detail.setRegistrationCount(registrationService.count(item.getId()));
+        return detail;
+    }
+
+    private boolean rulesChanged(AuctionItem item, BigDecimal startPrice, BigDecimal incrementAmount,
+                                 BigDecimal maxPrice, Integer durationMinutes, Integer delaySeconds) {
+        return moneyChanged(item.getStartPrice(), startPrice)
+                || moneyChanged(item.getIncrementAmount(), incrementAmount)
+                || moneyChanged(item.getMaxPrice(), maxPrice)
+                || !Objects.equals(item.getDurationMinutes(), durationMinutes)
+                || !Objects.equals(item.getDelaySeconds(), delaySeconds);
+    }
+
+    private boolean moneyChanged(BigDecimal persisted, BigDecimal requested) {
+        if (persisted == null || requested == null) return persisted != requested;
+        return persisted.compareTo(requested) != 0;
     }
 
     private AuctionItem mustGet(Long itemId) {

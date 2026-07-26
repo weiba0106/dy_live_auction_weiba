@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.dy.liveauction.dao.entity.AuctionItem;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.math.BigDecimal;
@@ -11,6 +12,9 @@ import java.time.LocalDateTime;
 
 @Mapper
 public interface AuctionItemMapper extends BaseMapper<AuctionItem> {
+
+    @Select("SELECT * FROM auction_items WHERE id = #{itemId} FOR UPDATE")
+    AuctionItem selectByIdForUpdate(@Param("itemId") Long itemId);
 
     @Update("""
             UPDATE auction_items

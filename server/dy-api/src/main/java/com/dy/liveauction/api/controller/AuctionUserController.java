@@ -10,6 +10,8 @@ import com.dy.liveauction.dao.mapper.BidMapper;
 import com.dy.liveauction.service.auction.AuctionService;
 import com.dy.liveauction.service.auction.dto.AuctionDetailVO;
 import com.dy.liveauction.service.order.OrderService;
+import com.dy.liveauction.service.registration.AuctionRegistrationService;
+import com.dy.liveauction.service.registration.dto.RegistrationVO;
 import lombok.RequiredArgsConstructor;
 import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RedissonClient;
@@ -30,6 +32,7 @@ public class AuctionUserController {
     private final AuctionService auctionService;
     private final BidMapper bidMapper;
     private final OrderService orderService;
+    private final AuctionRegistrationService registrationService;
     private final RedissonClient redissonClient;
 
     /** 直播间竞拍商品列表 */
@@ -52,6 +55,27 @@ public class AuctionUserController {
         Long userId = (Long) request.getAttribute("userId");
         if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
         return Result.ok(auctionService.placeBid(id, userId, amount));
+    }
+
+    @PostMapping("/auction/{id}/register")
+    public Result<RegistrationVO> register(@PathVariable Long id, HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("userId");
+        if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
+        return Result.ok(registrationService.register(id, userId));
+    }
+
+    @GetMapping("/auction/{id}/registration")
+    public Result<RegistrationVO> registration(@PathVariable Long id, HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("userId");
+        if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
+        return Result.ok(registrationService.get(id, userId));
+    }
+
+    @GetMapping("/user/registrations")
+    public Result<List<RegistrationVO>> myRegistrations(HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("userId");
+        if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
+        return Result.ok(registrationService.listByUser(userId));
     }
 
     /** 我的出价记录 */

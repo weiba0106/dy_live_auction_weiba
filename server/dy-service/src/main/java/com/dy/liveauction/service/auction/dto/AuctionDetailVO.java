@@ -4,6 +4,7 @@ import com.dy.liveauction.dao.entity.AuctionItem;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 
 @Data
@@ -14,6 +15,11 @@ public class AuctionDetailVO {
     private String description;
     private String images;
     private BigDecimal startPrice;
+    private BigDecimal depositRate;
+    private BigDecimal depositAmount;
+    private Long registrationCount;
+    private Boolean registered;
+    private Integer registrationStatus;
     private BigDecimal incrementAmount;
     private BigDecimal maxPrice;
     private Integer durationMinutes;
@@ -35,6 +41,12 @@ public class AuctionDetailVO {
         vo.setDescription(item.getDescription());
         vo.setImages(item.getImages());
         vo.setStartPrice(item.getStartPrice());
+        BigDecimal rate = item.getDepositRate() == null ? new BigDecimal("0.1000") : item.getDepositRate();
+        vo.setDepositRate(rate);
+        if (item.getStartPrice() != null) {
+            vo.setDepositAmount(item.getStartPrice().multiply(rate).setScale(2, RoundingMode.HALF_UP));
+        }
+        vo.setRegistered(false);
         vo.setIncrementAmount(item.getIncrementAmount());
         vo.setMaxPrice(item.getMaxPrice());
         vo.setDurationMinutes(item.getDurationMinutes());

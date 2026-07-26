@@ -171,6 +171,10 @@ public class RedisBidAdjudicator {
         redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE).remove(String.valueOf(itemId));
     }
 
+    public void addRegistrant(Long itemId, Long userId) {
+        redissonClient.getSet(biddersKey(itemId), StringCodec.INSTANCE).add(String.valueOf(userId));
+    }
+
     public RedisBidAdjudicationResult adjudicate(AuctionItem item, Long userId, BigDecimal amount, LocalDateTime now) {
         initializeIfMissing(item);
 
