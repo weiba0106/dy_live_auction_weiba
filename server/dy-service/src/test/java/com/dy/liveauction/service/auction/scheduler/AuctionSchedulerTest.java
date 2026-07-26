@@ -1,15 +1,15 @@
 package com.dy.liveauction.service.auction.scheduler;
 
-import com.dy.liveauction.service.auction.AuctionService;
-import com.dy.liveauction.service.auction.redis.RedisAuctionSnapshot;
+import com.dy.liveauction.dao.mapper.AuctionItemMapper;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
+import com.dy.liveauction.service.auction.settlement.AuctionSettlementService;
 import org.junit.jupiter.api.Test;
 
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -18,47 +18,44 @@ import static org.mockito.Mockito.when;
 class AuctionSchedulerTest {
 
     private final RedisBidAdjudicator adjudicator = mock(RedisBidAdjudicator.class);
-    private final AuctionService auctionService = mock(AuctionService.class);
-    private final AuctionScheduler scheduler = new AuctionScheduler(adjudicator, auctionService);
+    private final AuctionSettlementService settlement = mock(AuctionSettlementService.class);
+    private final AuctionItemMapper items = mock(AuctionItemMapper.class);
+    private final AuctionScheduler scheduler =
+            new AuctionScheduler(adjudicator, settlement, items);
 
     @Test
-    void delayedSnapshotWithFutureEndTimeIsNotEndedFromAnOldDueMember() {
-        when(adjudicator.getDueAuctionIds(any(LocalDateTime.class))).thenReturn(List.of(7L));
-        when(adjudicator.getSnapshot(7L)).thenReturn(snapshot(
-                2, LocalDateTime.now().plusMinutes(5)));
+    void dueIdsGoStraightToAtomicSettlementWithoutPreRemovingTheirSchedule() {
+        when(adjudicator.getDueAuctionIds(any(LocalDateTime.class)))
+                .thenReturn(List.of(7L));
 
         scheduler.scanEndingAuctions();
 
-        verify(auctionService, never()).endAuction(7L);
+        verify(settlement).settleDueAuction(eq(7L), any(LocalDateTime.class));
+        verify(adjudicator, never()).removeEndSchedule(7L);
+        verify(adjudicator, never()).getSnapshot(7L);
     }
 
     @Test
-    void activeSnapshotIsEndedOnlyAfterItsRedisEndTimeIsDue() {
-        when(adjudicator.getDueAuctionIds(any(LocalDateTime.class))).thenReturn(List.of(7L));
-        when(adjudicator.getSnapshot(7L)).thenReturn(snapshot(
-                2, LocalDateTime.now().minusSeconds(1)));
+    void oneFailedDueSettlementDoesNotPreventOtherDueIdsFromBeingTried() {
+        when(adjudicator.getDueAuctionIds(any(LocalDateTime.class)))
+                .thenReturn(List.of(7L, 8L));
+        when(settlement.settleDueAuction(eq(7L), any(LocalDateTime.class)))
+                .thenThrow(new IllegalStateException("mysql unavailable"));
 
         scheduler.scanEndingAuctions();
 
-        verify(auctionService).endAuction(7L);
+        verify(settlement).settleDueAuction(eq(8L), any(LocalDateTime.class));
     }
 
     @Test
-    void missingAndNonActiveSnapshotsAreRemovedFromTheEndSchedule() {
-        when(adjudicator.getDueAuctionIds(any(LocalDateTime.class))).thenReturn(List.of(7L, 8L));
-        when(adjudicator.getSnapshot(7L)).thenReturn(null);
-        when(adjudicator.getSnapshot(8L)).thenReturn(snapshot(
-                4, LocalDateTime.now().minusSeconds(1)));
+    void mysqlRecoveryCandidatesUseTheSameAtomicRedisSettlementPath() {
+        when(items.selectActiveRecoveryCandidates(any(LocalDateTime.class), eq(100)))
+                .thenReturn(List.of(7L, 8L));
 
-        scheduler.scanEndingAuctions();
+        scheduler.recoverEndingAuctions();
 
-        verify(adjudicator).removeEndSchedule(7L);
-        verify(adjudicator).removeEndSchedule(8L);
-        verify(auctionService, never()).endAuction(any());
-    }
-
-    private RedisAuctionSnapshot snapshot(Integer status, LocalDateTime endTime) {
-        return new RedisAuctionSnapshot(
-                new BigDecimal("850.00"), 9L, 3, endTime, status, 4L);
+        verify(settlement).settleDueAuction(eq(7L), any(LocalDateTime.class));
+        verify(settlement).settleDueAuction(eq(8L), any(LocalDateTime.class));
+        verify(adjudicator, never()).removeEndSchedule(any());
     }
 }

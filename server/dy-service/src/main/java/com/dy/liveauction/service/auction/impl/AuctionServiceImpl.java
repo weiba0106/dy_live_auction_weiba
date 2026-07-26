@@ -20,6 +20,8 @@ import com.dy.liveauction.service.auction.dto.BidResultVO;
 import com.dy.liveauction.service.auction.redis.RedisAuctionSnapshot;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicationResult;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
+import com.dy.liveauction.service.auction.settlement.AuctionSettlementService;
+import com.dy.liveauction.service.auction.settlement.impl.AuctionCancellationPersistenceService;
 import com.dy.liveauction.service.auction.state.AuctionStateMachine;
 import com.dy.liveauction.service.auction.ws.AuctionWsBroadcaster;
 import com.dy.liveauction.service.auction.ws.dto.AuctionEventMessage;
@@ -31,8 +33,6 @@ import com.dy.liveauction.service.fund.DepositCalculator;
 import com.dy.liveauction.service.registration.AuctionRegistrationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.redisson.api.RLock;
-import org.redisson.api.RedissonClient;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,7 +44,6 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -57,13 +56,14 @@ public class AuctionServiceImpl implements AuctionService {
     private final UserMapper userMapper;
     private final BidMapper bidMapper;
     private final AuctionWsBroadcaster broadcaster;
-    private final RedissonClient redissonClient;
     private final CacheService cacheService;
     private final RedisBidAdjudicator redisBidAdjudicator;
     private final AuctionStateMachine stateMachine = new AuctionStateMachine();
     private final ApplicationEventPublisher eventPublisher;
     private final AuctionRuleValidator auctionRuleValidator;
     private final AuctionRegistrationService registrationService;
+    private final AuctionCancellationPersistenceService cancellationPersistenceService;
+    private final AuctionSettlementService settlementService;
 
     @Override
     @Transactional
@@ -172,56 +172,34 @@ public class AuctionServiceImpl implements AuctionService {
     }
 
     @Override
-    @Transactional
     public void cancelAuction(Long itemId, String reason) {
-        RLock lock = lockAuctionItem(itemId);
-        try {
-            AuctionItem item = mustGet(itemId);
-            int oldStatus = item.getStatus();
-            stateMachine.cancel(item, reason);
-
-            int updated = auctionItemMapper.cancelIfOpen(item.getId(), reason);
-            if (updated != 1) throw new BizException(409, "竞拍状态已变化，请刷新后重试");
-
-            runAfterCommit(() -> {
-                invalidateAuctionCaches(item);
-                redisBidAdjudicator.markClosed(item.getId(), 5);
-                eventPublisher.publishEvent(new AuctionStatusChangeEvent(this, item.getId(), oldStatus, 5, null));
-                broadcastAuctionEventSafely(item, "CANCELLED");
-            });
-        } finally {
-            unlockSafely(lock);
+        AuctionItem item = mustGet(itemId);
+        if (item.getStatus() != null && item.getStatus() == 5) {
+            return;
         }
+        int oldStatus = item.getStatus() == null ? 0 : item.getStatus();
+        RedisAuctionSnapshot cancelled = null;
+        if (item.getStatus() != null
+                && (item.getStatus() == 1 || item.getStatus() == 2)) {
+            cancelled = redisBidAdjudicator.cancelIfOpen(itemId);
+            if (cancelled == null
+                    || cancelled.status() == null
+                    || cancelled.status() != 5) {
+                throw new BizException(409, "Live auction could not be cancelled");
+            }
+        }
+        cancellationPersistenceService.persist(itemId, reason, cancelled);
+        item.setStatus(5);
+        item.setCancelReason(reason);
+        invalidateAuctionCaches(item);
+        eventPublisher.publishEvent(new AuctionStatusChangeEvent(
+                this, itemId, oldStatus, 5, null));
+        broadcastAuctionEventSafely(item, "CANCELLED");
     }
 
     @Override
-    @Transactional
     public void endAuction(Long itemId) {
-        RLock lock = lockAuctionItem(itemId);
-        try {
-            doEndAuction(mustGet(itemId));
-        } finally {
-            unlockSafely(lock);
-        }
-    }
-
-    private boolean doEndAuction(AuctionItem item) {
-        int oldStatus = item.getStatus();
-        stateMachine.end(item);
-        int updated = auctionItemMapper.finishIfActive(item.getId(), item.getStatus(), item.getWinnerId());
-        if (updated != 1) {
-            log.info("竞拍结束跳过，状态已变化: itemId={}", item.getId());
-            return false;
-        }
-
-        runAfterCommit(() -> {
-            invalidateAuctionCaches(item);
-            redisBidAdjudicator.markClosed(item.getId(), item.getStatus());
-            eventPublisher.publishEvent(new AuctionStatusChangeEvent(
-                    this, item.getId(), oldStatus, item.getStatus(), item.getWinnerId()));
-            broadcastAuctionEventSafely(item, item.getStatus() == 4 ? "SOLD" : "ENDED");
-        });
-        return true;
+        settlementService.settleDueAuction(itemId, LocalDateTime.now());
     }
 
     @Override
@@ -254,27 +232,6 @@ public class AuctionServiceImpl implements AuctionService {
 
     private BizException bidServiceUnavailable() {
         return new BizException(503, "竞拍服务暂不可用，请稍后重试");
-    }
-
-    private RLock lockAuctionItem(Long itemId) {
-        RLock lock = redissonClient.getLock("lock:bid:" + itemId);
-        boolean locked;
-        try {
-            locked = lock.tryLock(1, 5, TimeUnit.SECONDS);
-        } catch (Exception e) {
-            log.error("获取拍品锁失败: itemId={}", itemId, e);
-            throw new BizException(ErrorCode.BID_LOCK_FAILED);
-        }
-        if (!locked) throw new BizException(ErrorCode.BID_LOCK_FAILED);
-        return lock;
-    }
-
-    private void unlockSafely(RLock lock) {
-        try {
-            if (lock != null && lock.isHeldByCurrentThread()) lock.unlock();
-        } catch (Exception e) {
-            log.warn("释放拍品锁失败", e);
-        }
     }
 
     private void broadcastAcceptedBid(RedisBidAdjudicationResult result) {

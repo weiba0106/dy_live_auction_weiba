@@ -136,4 +136,75 @@ class RedisBidAdjudicatorTest {
         verify(redissonClient).getScoredSortedSet(
                 "auction:{auction}:end:zset", StringCodec.INSTANCE);
     }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void closeIfDueReturnsTheCompleteSoldSnapshotFromTheAtomicDecision() {
+        LocalDateTime endTime = LocalDateTime.of(2026, 7, 26, 20, 30);
+        long endTimeMs = endTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        doReturn(List.of("OK", "4", "9", "126000", "8",
+                String.valueOf(endTimeMs), "12"))
+                .when(script).eval(eq(RScript.Mode.READ_WRITE), anyString(),
+                        eq(RScript.ReturnType.MULTI), anyList(),
+                        eq("7"), eq(String.valueOf(endTimeMs + 1)));
+
+        RedisAuctionSnapshot snapshot = adjudicator.closeIfDue(7L, endTimeMs + 1);
+
+        assertThat(snapshot.status()).isEqualTo(4);
+        assertThat(snapshot.currentBidderId()).isEqualTo(9L);
+        assertThat(snapshot.currentPrice()).isEqualByComparingTo("1260.00");
+        assertThat(snapshot.bidCount()).isEqualTo(8);
+        assertThat(snapshot.actualEndTime()).isEqualTo(endTime);
+        assertThat(snapshot.version()).isEqualTo(12L);
+        ArgumentCaptor<List> keys = ArgumentCaptor.forClass(List.class);
+        verify(script).eval(eq(RScript.Mode.READ_WRITE), anyString(),
+                eq(RScript.ReturnType.MULTI), keys.capture(),
+                eq("7"), eq(String.valueOf(endTimeMs + 1)));
+        assertThat(keys.getValue()).containsExactly(
+                "auction:{auction}:7:state",
+                "auction:{auction}:end:zset");
+    }
+
+    @Test
+    void closeIfDueReturnsNullWhenRedisSaysTheAuctionIsNotDue() {
+        doReturn(List.of("NOT_DUE"))
+                .when(script).eval(eq(RScript.Mode.READ_WRITE), anyString(),
+                        eq(RScript.ReturnType.MULTI), anyList(), eq("7"), eq("1000"));
+
+        assertThat(adjudicator.closeIfDue(7L, 1000L)).isNull();
+    }
+
+    @Test
+    void maxPriceAlreadySoldStillReturnsTheCompleteTerminalSnapshotForMysqlRetry() {
+        LocalDateTime endTime = LocalDateTime.of(2026, 7, 26, 20, 30);
+        long endTimeMs = endTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        doReturn(List.of("ALREADY_CLOSED", "4", "9", "126000", "8",
+                String.valueOf(endTimeMs), "12"))
+                .when(script).eval(eq(RScript.Mode.READ_WRITE), anyString(),
+                        eq(RScript.ReturnType.MULTI), anyList(), eq("7"), eq("1000"));
+
+        RedisAuctionSnapshot snapshot = adjudicator.closeIfDue(7L, 1000L);
+
+        assertThat(snapshot.status()).isEqualTo(4);
+        assertThat(snapshot.currentBidderId()).isEqualTo(9L);
+        assertThat(snapshot.currentPrice()).isEqualByComparingTo("1260.00");
+        assertThat(snapshot.version()).isEqualTo(12L);
+    }
+
+    @Test
+    void atomicCancellationReturnsCancelledSnapshotAndRepeatedCancellationCanReuseIt() {
+        LocalDateTime endTime = LocalDateTime.of(2026, 7, 26, 20, 30);
+        long endTimeMs = endTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        doReturn(List.of("OK", "5", "9", "90000", "5",
+                String.valueOf(endTimeMs), "6"))
+                .when(script).eval(eq(RScript.Mode.READ_WRITE), anyString(),
+                        eq(RScript.ReturnType.MULTI), anyList(), eq("7"));
+
+        RedisAuctionSnapshot snapshot = adjudicator.cancelIfOpen(7L);
+
+        assertThat(snapshot.status()).isEqualTo(5);
+        assertThat(snapshot.currentBidderId()).isEqualTo(9L);
+        assertThat(snapshot.currentPrice()).isEqualByComparingTo("900.00");
+        assertThat(snapshot.actualEndTime()).isEqualTo(endTime);
+    }
 }

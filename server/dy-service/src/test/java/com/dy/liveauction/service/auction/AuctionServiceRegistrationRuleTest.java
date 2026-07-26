@@ -11,13 +11,14 @@ import com.dy.liveauction.service.auction.dto.AuctionCreateRequest;
 import com.dy.liveauction.service.auction.dto.AuctionDetailVO;
 import com.dy.liveauction.service.auction.impl.AuctionServiceImpl;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
+import com.dy.liveauction.service.auction.settlement.AuctionSettlementService;
+import com.dy.liveauction.service.auction.settlement.impl.AuctionCancellationPersistenceService;
 import com.dy.liveauction.service.auction.ws.AuctionWsBroadcaster;
 import com.dy.liveauction.service.cache.CacheService;
 import com.dy.liveauction.service.registration.AuctionRegistrationService;
 import com.dy.liveauction.service.registration.dto.RegistrationVO;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
-import org.redisson.api.RedissonClient;
 import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
@@ -39,8 +40,10 @@ class AuctionServiceRegistrationRuleTest {
 
         AuctionServiceImpl service = new AuctionServiceImpl(itemMapper, mock(LiveRoomMapper.class),
                 mock(UserMapper.class), mock(BidMapper.class), mock(AuctionWsBroadcaster.class),
-                mock(RedissonClient.class), mock(CacheService.class), mock(RedisBidAdjudicator.class),
-                mock(ApplicationEventPublisher.class), new AuctionRuleValidator(), registrationService);
+                mock(CacheService.class), mock(RedisBidAdjudicator.class),
+                mock(ApplicationEventPublisher.class), new AuctionRuleValidator(), registrationService,
+                mock(AuctionCancellationPersistenceService.class),
+                mock(AuctionSettlementService.class));
 
         AuctionCreateRequest request = new AuctionCreateRequest();
         request.setName("edited title");
@@ -103,8 +106,10 @@ class AuctionServiceRegistrationRuleTest {
     private AuctionServiceImpl service(AuctionItemMapper itemMapper, AuctionRegistrationService registrationService) {
         return new AuctionServiceImpl(itemMapper, mock(LiveRoomMapper.class),
                 mock(UserMapper.class), mock(BidMapper.class), mock(AuctionWsBroadcaster.class),
-                mock(RedissonClient.class), mock(CacheService.class), mock(RedisBidAdjudicator.class),
-                mock(ApplicationEventPublisher.class), new AuctionRuleValidator(), registrationService);
+                mock(CacheService.class), mock(RedisBidAdjudicator.class),
+                mock(ApplicationEventPublisher.class), new AuctionRuleValidator(), registrationService,
+                mock(AuctionCancellationPersistenceService.class),
+                mock(AuctionSettlementService.class));
     }
 
     private AuctionCreateRequest updateRequest() {

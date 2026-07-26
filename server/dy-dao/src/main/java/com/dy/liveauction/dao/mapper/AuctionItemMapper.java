@@ -9,12 +9,24 @@ import org.apache.ibatis.annotations.Update;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Mapper
 public interface AuctionItemMapper extends BaseMapper<AuctionItem> {
 
     @Select("SELECT * FROM auction_items WHERE id = #{itemId} FOR UPDATE")
     AuctionItem selectByIdForUpdate(@Param("itemId") Long itemId);
+
+    @Select("""
+            SELECT id
+            FROM auction_items
+            WHERE status = 2
+              AND actual_end_time <= #{before}
+            ORDER BY actual_end_time
+            LIMIT #{limit}
+            """)
+    List<Long> selectActiveRecoveryCandidates(
+            @Param("before") LocalDateTime before, @Param("limit") int limit);
 
     @Update("""
             UPDATE auction_items
@@ -29,15 +41,6 @@ public interface AuctionItemMapper extends BaseMapper<AuctionItem> {
                        @Param("startTime") LocalDateTime startTime,
                        @Param("plannedEndTime") LocalDateTime plannedEndTime,
                        @Param("actualEndTime") LocalDateTime actualEndTime);
-
-    @Update("""
-            UPDATE auction_items
-            SET cancel_reason = #{reason},
-                status = 5
-            WHERE id = #{itemId}
-              AND status IN (1, 2)
-            """)
-    int cancelIfOpen(@Param("itemId") Long itemId, @Param("reason") String reason);
 
     @Update("""
             UPDATE auction_items
@@ -91,14 +94,4 @@ public interface AuctionItemMapper extends BaseMapper<AuctionItem> {
                               @Param("bidCount") Integer bidCount,
                               @Param("actualEndTime") LocalDateTime actualEndTime);
 
-    @Update("""
-            UPDATE auction_items
-            SET status = #{newStatus},
-                winner_id = #{winnerId}
-            WHERE id = #{itemId}
-              AND status = 2
-            """)
-    int finishIfActive(@Param("itemId") Long itemId,
-                       @Param("newStatus") Integer newStatus,
-                       @Param("winnerId") Long winnerId);
 }

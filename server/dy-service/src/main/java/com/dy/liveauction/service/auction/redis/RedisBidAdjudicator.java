@@ -173,6 +173,69 @@ public class RedisBidAdjudicator {
             return {'OK', serialized}
             """;
 
+    private static final String CLOSE_SCRIPT = """
+            local stateKey = KEYS[1]
+            local endZSetKey = KEYS[2]
+            local itemId = ARGV[1]
+            local nowMs = tonumber(ARGV[2])
+
+            local status = redis.call('HGET', stateKey, 'status')
+            if not status then
+                return {'MISSING'}
+            end
+            local function snapshot(code, finalStatus)
+                local winner = redis.call('HGET', stateKey, 'currentBidderId') or ''
+                local price = redis.call('HGET', stateKey, 'currentPriceCents') or '0'
+                local count = redis.call('HGET', stateKey, 'bidCount') or '0'
+                local endTime = redis.call('HGET', stateKey, 'actualEndTimeMs') or '0'
+                local version = redis.call('HGET', stateKey, 'version') or '0'
+                return {code, finalStatus, winner, price, count, endTime, version}
+            end
+            if status == '3' or status == '4' or status == '5' then
+                redis.call('ZREM', endZSetKey, itemId)
+                return snapshot('ALREADY_CLOSED', status)
+            end
+            local endTime = tonumber(
+                redis.call('HGET', stateKey, 'actualEndTimeMs') or '0')
+            if status ~= '2' or endTime <= 0 or endTime > nowMs then
+                return {'NOT_DUE'}
+            end
+            local winner = redis.call('HGET', stateKey, 'currentBidderId') or ''
+            local finalStatus = winner == '' and '3' or '4'
+            redis.call('HSET', stateKey, 'status', finalStatus)
+            redis.call('ZREM', endZSetKey, itemId)
+            return snapshot('OK', finalStatus)
+            """;
+
+    private static final String CANCEL_SCRIPT = """
+            local stateKey = KEYS[1]
+            local endZSetKey = KEYS[2]
+            local itemId = ARGV[1]
+
+            local status = redis.call('HGET', stateKey, 'status')
+            if not status then
+                return {'MISSING'}
+            end
+            local function snapshot(code, finalStatus)
+                local winner = redis.call('HGET', stateKey, 'currentBidderId') or ''
+                local price = redis.call('HGET', stateKey, 'currentPriceCents') or '0'
+                local count = redis.call('HGET', stateKey, 'bidCount') or '0'
+                local endTime = redis.call('HGET', stateKey, 'actualEndTimeMs') or '0'
+                local version = redis.call('HGET', stateKey, 'version') or '0'
+                return {code, finalStatus, winner, price, count, endTime, version}
+            end
+            if status == '3' or status == '4' or status == '5' then
+                redis.call('ZREM', endZSetKey, itemId)
+                return snapshot('ALREADY_CLOSED', status)
+            end
+            if status ~= '1' and status ~= '2' then
+                return {'NOT_OPEN'}
+            end
+            redis.call('HSET', stateKey, 'status', '5')
+            redis.call('ZREM', endZSetKey, itemId)
+            return snapshot('OK', '5')
+            """;
+
     private final RedissonClient redissonClient;
 
     @Value("${auction.bid.redis-lua-enabled:true}")
@@ -243,6 +306,27 @@ public class RedisBidAdjudicator {
         return result;
     }
 
+    public RedisAuctionSnapshot closeIfDue(Long itemId, long nowMs) {
+        List<Object> raw = redissonClient.getScript(StringCodec.INSTANCE).eval(
+                RScript.Mode.READ_WRITE,
+                CLOSE_SCRIPT,
+                RScript.ReturnType.MULTI,
+                Arrays.asList(stateKey(itemId), endZSetKey()),
+                String.valueOf(itemId),
+                String.valueOf(nowMs));
+        return parseTerminalSnapshot(raw);
+    }
+
+    public RedisAuctionSnapshot cancelIfOpen(Long itemId) {
+        List<Object> raw = redissonClient.getScript(StringCodec.INSTANCE).eval(
+                RScript.Mode.READ_WRITE,
+                CANCEL_SCRIPT,
+                RScript.ReturnType.MULTI,
+                Arrays.asList(stateKey(itemId), endZSetKey()),
+                String.valueOf(itemId));
+        return parseTerminalSnapshot(raw);
+    }
+
     public void removeEndSchedule(Long itemId) {
         redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE)
                 .remove(String.valueOf(itemId));
@@ -275,14 +359,6 @@ public class RedisBidAdjudicator {
         redissonClient.getScoredSortedSet(rankingKey(itemId), StringCodec.INSTANCE).delete();
         redissonClient.getSet(registrantsKey(itemId), StringCodec.INSTANCE).delete();
         redissonClient.getBucket(requestKey(itemId), StringCodec.INSTANCE).delete();
-        removeEndSchedule(itemId);
-    }
-
-    public void markClosed(Long itemId, int status) {
-        RMap<String, String> map = redissonClient.getMap(stateKey(itemId), StringCodec.INSTANCE);
-        if (map.isExists()) {
-            map.put("status", String.valueOf(status));
-        }
         removeEndSchedule(itemId);
     }
 
@@ -337,6 +413,28 @@ public class RedisBidAdjudicator {
             default:
                 throw new BizException(500, "未知 Redis 出价裁决结果: " + code);
         }
+    }
+
+    private RedisAuctionSnapshot parseTerminalSnapshot(List<Object> raw) {
+        String code = value(raw, 0);
+        if ("NOT_DUE".equals(code)
+                || "NOT_OPEN".equals(code)
+                || "MISSING".equals(code)) {
+            return null;
+        }
+        if (!"OK".equals(code) && !"ALREADY_CLOSED".equals(code)) {
+            throw new BizException(500, "Unknown Redis terminal decision: " + code);
+        }
+        if (raw == null || raw.size() != 7) {
+            throw new BizException(500, "Invalid Redis terminal snapshot");
+        }
+        return new RedisAuctionSnapshot(
+                fromCents(Long.parseLong(value(raw, 3))),
+                nullableLong(value(raw, 2)),
+                Integer.valueOf(value(raw, 4)),
+                fromMillis(Long.parseLong(value(raw, 5))),
+                Integer.valueOf(value(raw, 1)),
+                Long.valueOf(value(raw, 6)));
     }
 
     private String value(List<Object> raw, int index) {

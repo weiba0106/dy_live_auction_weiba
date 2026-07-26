@@ -9,6 +9,8 @@ import com.dy.liveauction.service.auction.AuctionRuleValidator;
 import com.dy.liveauction.service.auction.dto.BidResultVO;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicationResult;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
+import com.dy.liveauction.service.auction.settlement.AuctionSettlementService;
+import com.dy.liveauction.service.auction.settlement.impl.AuctionCancellationPersistenceService;
 import com.dy.liveauction.service.auction.ws.AuctionWsBroadcaster;
 import com.dy.liveauction.service.auction.ws.dto.AuctionEventMessage;
 import com.dy.liveauction.service.auction.ws.dto.BidUpdateMessage;
@@ -17,7 +19,6 @@ import com.dy.liveauction.service.registration.AuctionRegistrationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.redisson.api.RedissonClient;
 import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
@@ -46,9 +47,11 @@ class RedisBidServiceTest {
     @BeforeEach
     void setUp() {
         service = new AuctionServiceImpl(itemMapper, roomMapper, userMapper, bidMapper, broadcaster,
-                mock(RedissonClient.class), mock(CacheService.class), adjudicator,
+                mock(CacheService.class), adjudicator,
                 mock(ApplicationEventPublisher.class), new AuctionRuleValidator(),
-                mock(AuctionRegistrationService.class));
+                mock(AuctionRegistrationService.class),
+                mock(AuctionCancellationPersistenceService.class),
+                mock(AuctionSettlementService.class));
         when(adjudicator.isEnabled()).thenReturn(true);
     }
 

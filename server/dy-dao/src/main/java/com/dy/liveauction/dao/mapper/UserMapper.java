@@ -40,6 +40,23 @@ public interface UserMapper extends BaseMapper<User> {
 
     @Update("""
             UPDATE users
+            SET balance = balance + #{amount},
+                frozen_balance = frozen_balance - #{amount}
+            WHERE id = #{userId}
+              AND frozen_balance >= #{amount}
+            """)
+    int releaseDeposit(@Param("userId") Long userId, @Param("amount") BigDecimal amount);
+
+    @Update("""
+            UPDATE users
+            SET frozen_balance = frozen_balance - #{amount}
+            WHERE id = #{userId}
+              AND frozen_balance >= #{amount}
+            """)
+    int forfeitDeposit(@Param("userId") Long userId, @Param("amount") BigDecimal amount);
+
+    @Update("""
+            UPDATE users
             SET frozen_balance = frozen_balance - #{amount}
             WHERE id = #{userId}
               AND frozen_balance >= #{amount}

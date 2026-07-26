@@ -1,9 +1,8 @@
 package com.dy.liveauction.service.auction.scheduler;
 
-import com.dy.liveauction.common.enums.AuctionStatus;
-import com.dy.liveauction.service.auction.AuctionService;
-import com.dy.liveauction.service.auction.redis.RedisAuctionSnapshot;
+import com.dy.liveauction.dao.mapper.AuctionItemMapper;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
+import com.dy.liveauction.service.auction.settlement.AuctionSettlementService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -11,36 +10,37 @@ import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
 
-/**
- * 竞拍结束扫描 —— Redis 结束队列和实时快照是结束时间权威。
- */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AuctionScheduler {
 
     private final RedisBidAdjudicator redisBidAdjudicator;
-    private final AuctionService auctionService;
+    private final AuctionSettlementService settlementService;
+    private final AuctionItemMapper auctionItemMapper;
 
     @Scheduled(fixedRate = 1000)
     public void scanEndingAuctions() {
         LocalDateTime now = LocalDateTime.now();
         for (Long itemId : redisBidAdjudicator.getDueAuctionIds(now)) {
             try {
-                RedisAuctionSnapshot snapshot = redisBidAdjudicator.getSnapshot(itemId);
-                if (snapshot == null
-                        || snapshot.status() == null
-                        || snapshot.status() != AuctionStatus.ACTIVE.getCode()) {
-                    redisBidAdjudicator.removeEndSchedule(itemId);
-                    continue;
-                }
-                if (snapshot.actualEndTime() == null || snapshot.actualEndTime().isAfter(now)) {
-                    continue;
-                }
-                auctionService.endAuction(itemId);
-                log.info("Redis 到期结束竞拍: itemId={}, version={}", itemId, snapshot.version());
+                settlementService.settleDueAuction(itemId, now);
+                log.info("Redis due auction settlement attempted: itemId={}", itemId);
             } catch (Exception e) {
-                log.error("结束竞拍失败: itemId={}", itemId, e);
+                log.error("Auction settlement failed: itemId={}", itemId, e);
+            }
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${auction.settlement.recovery-interval-ms:30000}")
+    public void recoverEndingAuctions() {
+        LocalDateTime now = LocalDateTime.now();
+        for (Long itemId :
+                auctionItemMapper.selectActiveRecoveryCandidates(now, 100)) {
+            try {
+                settlementService.settleDueAuction(itemId, now);
+            } catch (Exception e) {
+                log.error("Auction settlement recovery failed: itemId={}", itemId, e);
             }
         }
     }

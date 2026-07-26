@@ -4,10 +4,14 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.dy.liveauction.dao.entity.Order;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface OrderMapper extends BaseMapper<Order> {
+
+    @Select("SELECT * FROM orders WHERE item_id = #{itemId} LIMIT 1")
+    Order selectByItemId(@Param("itemId") Long itemId);
 
     @Update("""
             UPDATE orders

@@ -1,5 +1,6 @@
 package com.dy.liveauction.service.auction.stream;
 
+import com.dy.liveauction.service.auction.settlement.AuctionSettlementService;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.AutoClaimResult;
 import org.redisson.api.PendingEntry;
@@ -37,6 +38,7 @@ public class BidStreamConsumer {
             """;
 
     private final BidPersistenceService persistenceService;
+    private final AuctionSettlementService settlementService;
     private final RStream<String, String> stream;
     private final RScript script;
     private final String group;
@@ -49,6 +51,7 @@ public class BidStreamConsumer {
     public BidStreamConsumer(
             RedissonClient redissonClient,
             BidPersistenceService persistenceService,
+            AuctionSettlementService settlementService,
             @Value("${auction.bid.stream.group:auction-bid-persistence}") String group,
             @Value("${auction.bid.stream.consumer-name:${HOSTNAME:local}-${random.uuid}}")
             String consumerName,
@@ -59,6 +62,7 @@ public class BidStreamConsumer {
             throw new IllegalArgumentException("Stream consumer limits must be positive");
         }
         this.persistenceService = persistenceService;
+        this.settlementService = settlementService;
         this.stream = redissonClient.getStream(STREAM_KEY, StringCodec.INSTANCE);
         this.script = redissonClient.getScript(StringCodec.INSTANCE);
         this.group = group;
@@ -169,6 +173,9 @@ public class BidStreamConsumer {
             StreamMessageId messageId, Map<String, String> payload) {
         BidAcceptedEvent event = BidAcceptedEvent.parse(messageId, payload);
         persistenceService.persist(event);
+        if (event.sold()) {
+            settlementService.settleDueAuction(event.itemId(), event.bidTime());
+        }
     }
 
     private void deadLetterAtomically(

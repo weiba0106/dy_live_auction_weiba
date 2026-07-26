@@ -1,5 +1,6 @@
 package com.dy.liveauction.service.auction.stream;
 
+import com.dy.liveauction.service.auction.settlement.AuctionSettlementService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -26,6 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -46,6 +48,8 @@ class BidStreamConsumerTest {
 
     private final RedissonClient redissonClient = mock(RedissonClient.class);
     private final BidPersistenceService persistenceService = mock(BidPersistenceService.class);
+    private final AuctionSettlementService settlementService =
+            mock(AuctionSettlementService.class);
     private final RStream<String, String> stream = mock(RStream.class);
     private final RScript script = mock(RScript.class);
     private BidStreamConsumer consumer;
@@ -56,7 +60,8 @@ class BidStreamConsumerTest {
         doReturn(stream).when(redissonClient).getStream(STREAM_KEY, StringCodec.INSTANCE);
         doReturn(script).when(redissonClient).getScript(StringCodec.INSTANCE);
         consumer = new BidStreamConsumer(
-                redissonClient, persistenceService, GROUP, CONSUMER_NAME, 50, 30_000L, 5);
+                redissonClient, persistenceService, settlementService,
+                GROUP, CONSUMER_NAME, 50, 30_000L, 5);
     }
 
     @Test
@@ -113,6 +118,42 @@ class BidStreamConsumerTest {
         consumer.process(messageId(), payload());
 
         verify(stream, never()).ack(anyString(), any(StreamMessageId.class));
+    }
+
+    @Test
+    void soldBidPersistsThenSettlesBeforeAcknowledgement() {
+        Map<String, String> sold = payload();
+        sold.put("sold", "1");
+        StreamMessageId messageId = messageId();
+
+        consumer.process(messageId, sold);
+
+        InOrder order = inOrder(persistenceService, settlementService, stream);
+        order.verify(persistenceService).persist(any(BidAcceptedEvent.class));
+        order.verify(settlementService).settleDueAuction(
+                eq(7L), eq(LocalDateTime.of(2026, 7, 26, 19, 59, 58)));
+        order.verify(stream).ack(GROUP, messageId);
+    }
+
+    @Test
+    void soldSettlementFailureLeavesThePersistedMessagePendingForIdempotentRetry() {
+        Map<String, String> sold = payload();
+        sold.put("sold", "1");
+        doThrow(new IllegalStateException("settlement unavailable"))
+                .when(settlementService).settleDueAuction(eq(7L), any(LocalDateTime.class));
+
+        consumer.process(messageId(), sold);
+
+        verify(persistenceService).persist(any(BidAcceptedEvent.class));
+        verify(stream, never()).ack(anyString(), any(StreamMessageId.class));
+    }
+
+    @Test
+    void ordinaryBidDoesNotInvokeAuctionSettlement() {
+        consumer.process(messageId(), payload());
+
+        verify(settlementService, never())
+                .settleDueAuction(anyLong(), any(LocalDateTime.class));
     }
 
     @Test
@@ -179,6 +220,35 @@ class BidStreamConsumerTest {
         assertThat(dlqCall.fields().get("failedAtMs")).matches("\\d+");
         assertThat(dlqCall.fields().get("reason")).isEqualTo("IllegalStateException");
         verify(stream, never()).ack(anyString(), any(StreamMessageId.class));
+    }
+
+    @Test
+    void soldSettlementFailureAtTheDeliveryLimitAtomicallyMovesToDlqForRecovery() {
+        StreamMessageId messageId = messageId();
+        Map<String, String> sold = payload();
+        sold.put("sold", "1");
+        doThrow(new IllegalStateException("settlement unavailable"))
+                .when(settlementService).settleDueAuction(
+                        eq(7L), any(LocalDateTime.class));
+        when(stream.autoClaim(
+                GROUP, CONSUMER_NAME, 30_000L, TimeUnit.MILLISECONDS,
+                StreamMessageId.MIN, 50))
+                .thenReturn(new AutoClaimResult<>(
+                        StreamMessageId.MIN, Map.of(messageId, sold)));
+        when(stream.listPending(GROUP, messageId, messageId, 1))
+                .thenReturn(List.of(new PendingEntry(
+                        messageId, CONSUMER_NAME, 31_000L, 5L)));
+
+        consumer.recoverPending();
+
+        verify(persistenceService).persist(any(BidAcceptedEvent.class));
+        verify(settlementService).settleDueAuction(
+                eq(7L), any(LocalDateTime.class));
+        verify(stream, never()).ack(anyString(), any(StreamMessageId.class));
+        AtomicDlqCall dlqCall = atomicDlqCall();
+        assertThat(dlqCall.fields().get("sold")).isEqualTo("1");
+        assertThat(dlqCall.fields().get("reason"))
+                .isEqualTo("IllegalStateException");
     }
 
     @Test

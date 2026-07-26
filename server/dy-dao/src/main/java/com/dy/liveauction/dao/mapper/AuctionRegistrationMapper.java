@@ -29,7 +29,16 @@ public interface AuctionRegistrationMapper extends BaseMapper<AuctionRegistratio
     @Select("SELECT COALESCE(SUM(deposit_amount), 0) FROM auction_registrations WHERE item_id = #{itemId} AND status = 1")
     BigDecimal sumFrozenByItem(@Param("itemId") Long itemId);
 
-    @Update("UPDATE auction_registrations SET status = #{toStatus}, updated_at = #{changedAt} WHERE id = #{id} AND status = #{fromStatus}")
+    @Update("""
+            UPDATE auction_registrations
+            SET status = #{toStatus},
+                released_at = CASE WHEN #{toStatus} = 2 THEN #{changedAt} ELSE released_at END,
+                offset_at = CASE WHEN #{toStatus} = 3 THEN #{changedAt} ELSE offset_at END,
+                forfeited_at = CASE WHEN #{toStatus} = 4 THEN #{changedAt} ELSE forfeited_at END,
+                updated_at = #{changedAt}
+            WHERE id = #{id}
+              AND status = #{fromStatus}
+            """)
     int transitionStatus(@Param("id") Long id, @Param("fromStatus") Integer fromStatus,
                          @Param("toStatus") Integer toStatus, @Param("changedAt") LocalDateTime changedAt);
 }
