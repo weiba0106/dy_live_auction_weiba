@@ -36,6 +36,13 @@ public class RedisBidAdjudicator {
             local rankingKey = KEYS[3]
             local endZSetKey = KEYS[4]
 
+            local existingStatus = redis.call('HGET', stateKey, 'status')
+            if existingStatus == '3'
+                    or existingStatus == '4'
+                    or existingStatus == '5' then
+                return 'SKIPPED_TERMINAL'
+            end
+
             redis.call('DEL', stateKey, registrantsKey, rankingKey)
             redis.call('HSET', stateKey,
                 'itemId', ARGV[1],
@@ -245,7 +252,8 @@ public class RedisBidAdjudicator {
         return enabled;
     }
 
-    public void initializeAuction(AuctionItem item, Collection<Long> registrantIds) {
+    public boolean initializeAuction(
+            AuctionItem item, Collection<Long> registrantIds) {
         Collection<Long> safeRegistrantIds = registrantIds == null ? List.of() : registrantIds;
         List<Object> args = new ArrayList<>();
         args.add(String.valueOf(item.getId()));
@@ -264,7 +272,7 @@ public class RedisBidAdjudicator {
         args.add(String.valueOf(safeRegistrantIds.size()));
         safeRegistrantIds.forEach(id -> args.add(String.valueOf(id)));
 
-        redissonClient.getScript(StringCodec.INSTANCE).eval(
+        Object decision = redissonClient.getScript(StringCodec.INSTANCE).eval(
                 RScript.Mode.READ_WRITE,
                 INITIALIZE_SCRIPT,
                 RScript.ReturnType.STATUS,
@@ -274,6 +282,14 @@ public class RedisBidAdjudicator {
                         rankingKey(item.getId()),
                         endZSetKey()),
                 args.toArray());
+        if ("OK".equals(String.valueOf(decision))) {
+            return true;
+        }
+        if ("SKIPPED_TERMINAL".equals(String.valueOf(decision))) {
+            return false;
+        }
+        throw new BizException(500,
+                "Unknown Redis initialization decision: " + decision);
     }
 
     public void addRegistrant(Long itemId, Long userId) {

@@ -92,8 +92,19 @@ public class AuctionServiceImpl implements AuctionService {
         item.setStatus(1);
         auctionItemMapper.insert(item);
         runAfterCommit(() -> {
-            invalidateAuctionCaches(item);
-            redisBidAdjudicator.initializeAuction(item, List.of());
+            AuctionItem latest = auctionItemMapper.selectById(item.getId());
+            if (latest == null
+                    || latest.getStatus() == null
+                    || latest.getStatus() != AuctionStatus.PENDING.getCode()) {
+                log.info("Skip pending Redis initialization after status change: itemId={}",
+                        item.getId());
+                return;
+            }
+            invalidateAuctionCaches(latest);
+            if (!redisBidAdjudicator.initializeAuction(latest, List.of())) {
+                log.info("Redis preserved terminal state during pending initialization: itemId={}",
+                        item.getId());
+            }
         });
         return item;
     }
@@ -163,13 +174,26 @@ public class AuctionServiceImpl implements AuctionService {
         int updated = auctionItemMapper.startIfPending(
                 item.getId(), item.getStartTime(), item.getPlannedEndTime(), item.getActualEndTime());
         if (updated != 1) throw new BizException(409, "竞拍状态已变化，请刷新后重试");
-        List<Long> registrantIds = registrationService.listFrozenUserIds(itemId);
-
         runAfterCommit(() -> {
-            invalidateAuctionCaches(item);
-            redisBidAdjudicator.initializeAuction(item, registrantIds);
-            eventPublisher.publishEvent(new AuctionStatusChangeEvent(this, item.getId(), oldStatus, item.getStatus(), null));
-            broadcastAuctionEventSafely(item, "STARTED");
+            AuctionItem latest = auctionItemMapper.selectById(itemId);
+            if (latest == null
+                    || latest.getStatus() == null
+                    || latest.getStatus() != AuctionStatus.ACTIVE.getCode()) {
+                log.info("Skip active Redis initialization after status change: itemId={}",
+                        itemId);
+                return;
+            }
+            List<Long> registrantIds =
+                    registrationService.listFrozenUserIds(itemId);
+            invalidateAuctionCaches(latest);
+            if (!redisBidAdjudicator.initializeAuction(latest, registrantIds)) {
+                log.info("Redis preserved terminal state during active initialization: itemId={}",
+                        itemId);
+                return;
+            }
+            eventPublisher.publishEvent(new AuctionStatusChangeEvent(
+                    this, latest.getId(), oldStatus, latest.getStatus(), null));
+            broadcastAuctionEventSafely(latest, "STARTED");
         });
     }
 

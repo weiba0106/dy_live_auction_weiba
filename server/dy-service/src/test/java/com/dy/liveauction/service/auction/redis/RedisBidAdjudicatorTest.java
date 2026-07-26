@@ -1,6 +1,7 @@
 package com.dy.liveauction.service.auction.redis;
 
 import com.dy.liveauction.common.exception.BizException;
+import com.dy.liveauction.dao.entity.AuctionItem;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -35,6 +36,42 @@ class RedisBidAdjudicatorTest {
     void setUp() {
         when(redissonClient.getScript(StringCodec.INSTANCE)).thenReturn(script);
         adjudicator = new RedisBidAdjudicator(redissonClient);
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void initializationReturnsFalseWhenRedisPreservesAnExistingTerminalState() {
+        doReturn("SKIPPED_TERMINAL")
+                .when(script).eval(
+                        eq(RScript.Mode.READ_WRITE),
+                        anyString(),
+                        eq(RScript.ReturnType.STATUS),
+                        anyList(),
+                        eq("7"), eq("5"), eq("Camera"), eq("2"),
+                        eq("80000"), eq("80000"), eq(""), eq("0"),
+                        eq("5000"), eq("-1"), anyString(), eq("10"),
+                        eq("0"), eq("1"), eq("9"));
+
+        assertThat(adjudicator.initializeAuction(activeItem(), List.of(9L)))
+                .isFalse();
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void initializationReturnsTrueWhenRedisAcceptsTheSnapshot() {
+        doReturn("OK")
+                .when(script).eval(
+                        eq(RScript.Mode.READ_WRITE),
+                        anyString(),
+                        eq(RScript.ReturnType.STATUS),
+                        anyList(),
+                        eq("7"), eq("5"), eq("Camera"), eq("2"),
+                        eq("80000"), eq("80000"), eq(""), eq("0"),
+                        eq("5000"), eq("-1"), anyString(), eq("10"),
+                        eq("0"), eq("1"), eq("9"));
+
+        assertThat(adjudicator.initializeAuction(activeItem(), List.of(9L)))
+                .isTrue();
     }
 
     @Test
@@ -206,5 +243,19 @@ class RedisBidAdjudicatorTest {
         assertThat(snapshot.currentBidderId()).isEqualTo(9L);
         assertThat(snapshot.currentPrice()).isEqualByComparingTo("900.00");
         assertThat(snapshot.actualEndTime()).isEqualTo(endTime);
+    }
+
+    private AuctionItem activeItem() {
+        AuctionItem item = new AuctionItem();
+        item.setId(7L);
+        item.setRoomId(5L);
+        item.setName("Camera");
+        item.setStatus(2);
+        item.setStartPrice(new BigDecimal("800.00"));
+        item.setCurrentPrice(new BigDecimal("800.00"));
+        item.setIncrementAmount(new BigDecimal("50.00"));
+        item.setActualEndTime(LocalDateTime.of(2026, 7, 26, 20, 30));
+        item.setDelaySeconds(10);
+        return item;
     }
 }
