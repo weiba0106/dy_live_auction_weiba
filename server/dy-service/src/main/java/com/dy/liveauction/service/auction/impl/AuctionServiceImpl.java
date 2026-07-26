@@ -6,7 +6,6 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.dy.liveauction.common.exception.BizException;
 import com.dy.liveauction.common.exception.ErrorCode;
 import com.dy.liveauction.dao.entity.AuctionItem;
-import com.dy.liveauction.dao.entity.Bid;
 import com.dy.liveauction.dao.entity.LiveRoom;
 import com.dy.liveauction.dao.entity.User;
 import com.dy.liveauction.dao.mapper.AuctionItemMapper;
@@ -17,6 +16,8 @@ import com.dy.liveauction.service.auction.AuctionService;
 import com.dy.liveauction.service.auction.AuctionRuleValidator;
 import com.dy.liveauction.service.auction.dto.AuctionCreateRequest;
 import com.dy.liveauction.service.auction.dto.AuctionDetailVO;
+import com.dy.liveauction.service.auction.dto.BidResultVO;
+import com.dy.liveauction.service.auction.redis.RedisAuctionSnapshot;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicationResult;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
 import com.dy.liveauction.service.auction.state.AuctionStateMachine;
@@ -88,7 +89,10 @@ public class AuctionServiceImpl implements AuctionService {
         item.setCurrentPrice(item.getStartPrice());
         item.setStatus(1);
         auctionItemMapper.insert(item);
-        runAfterCommit(() -> invalidateAuctionCaches(item));
+        runAfterCommit(() -> {
+            invalidateAuctionCaches(item);
+            redisBidAdjudicator.initializeAuction(item, List.of());
+        });
         return item;
     }
 
@@ -120,14 +124,15 @@ public class AuctionServiceImpl implements AuctionService {
 
     @Override
     public AuctionDetailVO getDetail(Long itemId) {
-        return cacheService.getOrLoad("cache:item:" + itemId,
+        AuctionDetailVO detail = cacheService.getOrLoad("cache:item:" + itemId,
                 AuctionDetailVO.class, Duration.ofSeconds(2),
                 () -> toDetail(mustGet(itemId)));
+        return overlayLiveState(detail);
     }
 
     @Override
     public List<AuctionDetailVO> listByRoom(Long roomId) {
-        return cacheService.getOrLoad("cache:room:" + roomId + ":auctions",
+        List<AuctionDetailVO> details = cacheService.getOrLoad("cache:room:" + roomId + ":auctions",
                 (Class<List<AuctionDetailVO>>) (Class<?>) List.class,
                 Duration.ofSeconds(2),
                 () -> auctionItemMapper.selectList(
@@ -135,6 +140,7 @@ public class AuctionServiceImpl implements AuctionService {
                                         .eq(AuctionItem::getRoomId, roomId)
                                         .orderByDesc(AuctionItem::getId))
                         .stream().map(this::toDetail).collect(Collectors.toList()));
+        return details.stream().map(this::overlayLiveState).collect(Collectors.toList());
     }
 
     @Override
@@ -155,10 +161,11 @@ public class AuctionServiceImpl implements AuctionService {
         int updated = auctionItemMapper.startIfPending(
                 item.getId(), item.getStartTime(), item.getPlannedEndTime(), item.getActualEndTime());
         if (updated != 1) throw new BizException(409, "竞拍状态已变化，请刷新后重试");
+        List<Long> registrantIds = registrationService.listFrozenUserIds(itemId);
 
         runAfterCommit(() -> {
             invalidateAuctionCaches(item);
-            redisBidAdjudicator.initializeAuction(item);
+            redisBidAdjudicator.initializeAuction(item, registrantIds);
             eventPublisher.publishEvent(new AuctionStatusChangeEvent(this, item.getId(), oldStatus, item.getStatus(), null));
             broadcastAuctionEventSafely(item, "STARTED");
         });
@@ -175,10 +182,6 @@ public class AuctionServiceImpl implements AuctionService {
 
             int updated = auctionItemMapper.cancelIfOpen(item.getId(), reason);
             if (updated != 1) throw new BizException(409, "竞拍状态已变化，请刷新后重试");
-
-            if (oldStatus == 2 && item.getCurrentBidderId() != null) {
-                releaseFrozenFunds(item.getCurrentBidderId(), item.getCurrentPrice());
-            }
 
             runAfterCommit(() -> {
                 invalidateAuctionCaches(item);
@@ -222,180 +225,35 @@ public class AuctionServiceImpl implements AuctionService {
     }
 
     @Override
-    @Transactional
-    public AuctionItem placeBid(Long itemId, Long userId, BigDecimal amount) {
-        if (redisBidAdjudicator.isEnabled()) {
-            return placeBidWithRedisLua(itemId, userId, amount);
+    public BidResultVO placeBid(Long itemId, Long userId, BigDecimal amount, String requestId) {
+        validateRequestId(requestId);
+        if (!redisBidAdjudicator.isEnabled()) {
+            throw bidServiceUnavailable();
         }
-        return placeBidWithDatabase(itemId, userId, amount);
-    }
-
-    private AuctionItem placeBidWithRedisLua(Long itemId, Long userId, BigDecimal amount) {
-        AuctionItem item = mustGet(itemId);
-        LocalDateTime now = LocalDateTime.now();
-
-        validateMaxPrice(amount, item.getMaxPrice());
-        freezeBidFunds(userId, amount);
-
         RedisBidAdjudicationResult result;
         try {
-            result = redisBidAdjudicator.adjudicate(item, userId, amount, now);
+            result = redisBidAdjudicator.adjudicate(
+                    itemId, userId, amount, LocalDateTime.now(), requestId);
         } catch (BizException e) {
             throw e;
-        } catch (Exception e) {
-            log.error("Redis Lua 出价裁决失败: itemId={}, userId={}, amount={}", itemId, userId, amount, e);
-            throw new BizException(ErrorCode.BID_LOCK_FAILED);
+        } catch (RuntimeException e) {
+            log.error("Redis Lua 出价裁决不可用: itemId={}, userId={}", itemId, userId, e);
+            throw bidServiceUnavailable();
         }
-
-        if (result.getOldBidderId() != null) {
-            releaseFrozenFunds(result.getOldBidderId(), result.getOldPrice());
+        if (!result.isDuplicate()) {
+            broadcastAcceptedBid(result);
         }
-
-        boolean latest = redisBidAdjudicator.isCurrentVersion(itemId, result.getVersion());
-        if (latest) {
-            bidMapper.invalidateActiveBids(itemId);
-        }
-
-        Bid bid = new Bid();
-        bid.setItemId(itemId);
-        bid.setUserId(userId);
-        bid.setBidAmount(amount);
-        bid.setBidTime(now);
-        bid.setIsValid(latest ? 1 : 0);
-        bidMapper.insert(bid);
-
-        auctionItemMapper.updateBidSnapshotIfHigher(
-                itemId,
-                amount,
-                userId,
-                result.getBidCount(),
-                result.getActualEndTime());
-
-        item.setCurrentPrice(amount);
-        item.setCurrentBidderId(userId);
-        item.setBidCount(result.getBidCount());
-        item.setActualEndTime(result.getActualEndTime());
-
-        runAfterCommit(() -> afterBidCommitted(
-                item, userId, amount, result.getOldBidderId(), result.isDelayed()));
-
-        if (result.isSold()) {
-            log.info("Redis Lua 达到封顶价，自动成交: itemId={}, amount={}", itemId, amount);
-            doEndAuction(item);
-        }
-
-        return item;
+        return BidResultVO.from(result);
     }
 
-    private AuctionItem placeBidWithDatabase(Long itemId, Long userId, BigDecimal amount) {
-        RLock lock = lockAuctionItem(itemId);
-        try {
-            AuctionItem item = mustGet(itemId);
-            LocalDateTime now = LocalDateTime.now();
-
-            validateAuctionActive(item);
-            validateAuctionNotExpired(item, now);
-            validateNotCurrentWinner(item, userId);
-            validateIncrement(item.getCurrentPrice(), amount, item.getIncrementAmount());
-            validateMaxPrice(amount, item.getMaxPrice());
-
-            BigDecimal oldPrice = item.getCurrentPrice();
-            Long oldBidderId = item.getCurrentBidderId();
-            LocalDateTime newEndTime = calculateEndTimeAfterBid(item, now);
-            boolean delayed = !Objects.equals(newEndTime, item.getActualEndTime());
-
-            freezeBidFunds(userId, amount);
-            int updated = auctionItemMapper.updateBidIfCurrent(
-                    itemId, oldPrice, amount, userId, newEndTime, now);
-            if (updated != 1) throw new BizException(409, "当前价格已变化，请重新出价");
-
-            if (oldBidderId != null) {
-                releaseFrozenFunds(oldBidderId, oldPrice);
-            }
-
-            bidMapper.invalidateActiveBids(itemId);
-            Bid bid = new Bid();
-            bid.setItemId(itemId);
-            bid.setUserId(userId);
-            bid.setBidAmount(amount);
-            bid.setBidTime(now);
-            bid.setIsValid(1);
-            bidMapper.insert(bid);
-
-            item.setCurrentPrice(amount);
-            item.setCurrentBidderId(userId);
-            item.setBidCount(item.getBidCount() + 1);
-            item.setActualEndTime(newEndTime);
-
-            runAfterCommit(() -> afterBidCommitted(item, userId, amount, oldBidderId, delayed));
-
-            if (item.getMaxPrice() != null && amount.compareTo(item.getMaxPrice()) >= 0) {
-                log.info("达到封顶价，自动成交: itemId={}, amount={}, maxPrice={}", itemId, amount, item.getMaxPrice());
-                doEndAuction(item);
-            }
-
-            return item;
-        } finally {
-            unlockSafely(lock);
+    private void validateRequestId(String requestId) {
+        if (requestId == null || requestId.isBlank() || requestId.length() > 64) {
+            throw new BizException(400, "requestId 不能为空且长度不能超过64");
         }
     }
 
-    void validateAuctionActive(AuctionItem item) {
-        if (!stateMachine.canBid(item)) throw new BizException(ErrorCode.AUCTION_NOT_STARTED);
-    }
-
-    void validateIncrement(BigDecimal currentPrice, BigDecimal bidAmount, BigDecimal increment) {
-        if (bidAmount.compareTo(currentPrice.add(increment)) < 0) {
-            throw new BizException(ErrorCode.BID_INCREMENT_INVALID.getCode(),
-                    ErrorCode.BID_INCREMENT_INVALID.getMessage()
-                            + "（当前价: " + currentPrice + ", 最低出价: " + currentPrice.add(increment) + "）");
-        }
-    }
-
-    void validateMaxPrice(BigDecimal amount, BigDecimal maxPrice) {
-        if (maxPrice != null && amount.compareTo(maxPrice) > 0) {
-            throw new BizException(ErrorCode.BID_TOO_LOW.getCode(), "出价超过封顶价 " + maxPrice + "，不可超出");
-        }
-    }
-
-    boolean handleDelay(AuctionItem item) {
-        LocalDateTime nextEndTime = calculateEndTimeAfterBid(item, LocalDateTime.now());
-        boolean delayed = !Objects.equals(nextEndTime, item.getActualEndTime());
-        item.setActualEndTime(nextEndTime);
-        return delayed;
-    }
-
-    private void validateAuctionNotExpired(AuctionItem item, LocalDateTime now) {
-        if (item.getActualEndTime() != null && !item.getActualEndTime().isAfter(now)) {
-            throw new BizException(ErrorCode.AUCTION_ALREADY_ENDED);
-        }
-    }
-
-    private void validateNotCurrentWinner(AuctionItem item, Long userId) {
-        if (userId.equals(item.getCurrentBidderId())) {
-            throw new BizException(400, "您已是当前最高出价者，无需重复出价");
-        }
-    }
-
-    private LocalDateTime calculateEndTimeAfterBid(AuctionItem item, LocalDateTime now) {
-        if (item.getActualEndTime() == null) return null;
-        long remainSeconds = Duration.between(now, item.getActualEndTime()).getSeconds();
-        if (remainSeconds > 0 && remainSeconds <= item.getDelaySeconds()) {
-            LocalDateTime newEndTime = item.getActualEndTime().plusSeconds(item.getDelaySeconds());
-            log.info("竞拍延时: itemId={}, newEndTime={}", item.getId(), newEndTime);
-            return newEndTime;
-        }
-        return item.getActualEndTime();
-    }
-
-    private void freezeBidFunds(Long userId, BigDecimal amount) {
-        int updated = userMapper.freezeBidFunds(userId, amount);
-        if (updated != 1) throw new BizException(ErrorCode.BALANCE_INSUFFICIENT);
-    }
-
-    private void releaseFrozenFunds(Long userId, BigDecimal amount) {
-        int updated = userMapper.releaseBidFunds(userId, amount);
-        if (updated != 1) throw new BizException(500, "释放冻结资金失败，请稍后重试");
+    private BizException bidServiceUnavailable() {
+        return new BizException(503, "竞拍服务暂不可用，请稍后重试");
     }
 
     private RLock lockAuctionItem(Long itemId) {
@@ -419,28 +277,29 @@ public class AuctionServiceImpl implements AuctionService {
         }
     }
 
-    private void afterBidCommitted(AuctionItem item, Long userId, BigDecimal amount, Long oldBidderId, boolean delayed) {
+    private void broadcastAcceptedBid(RedisBidAdjudicationResult result) {
         try {
-            redissonClient.getScoredSortedSet("auction:" + item.getId() + ":ranking")
-                    .add(amount.doubleValue(), userId.toString());
-        } catch (Exception e) {
-            log.error("排行榜更新失败: itemId={}", item.getId(), e);
-        }
-
-        try {
-            String bidderNick = getUserNickSafely(userId);
-            broadcaster.broadcastBidUpdate(item.getRoomId(),
-                    new BidUpdateMessage("BID", amount, bidderNick, item.getBidCount(), item.getId()));
-            if (delayed) broadcastAuctionEventSafely(item, "DELAYED");
-            if (oldBidderId != null && !oldBidderId.equals(userId)) {
-                broadcaster.sendOutbidNotification(String.valueOf(oldBidderId),
-                        new OutbidMessage("OUTBID", amount, item.getId(), item.getName()));
+            broadcaster.broadcastBidUpdate(result.getRoomId(),
+                    new BidUpdateMessage("BID", result.getAmount(), String.valueOf(result.getUserId()),
+                            result.getBidCount(), result.getItemId()));
+            if (result.isDelayed()) {
+                AuctionEventMessage delayed = new AuctionEventMessage();
+                delayed.setEvent("DELAYED");
+                delayed.setItemId(result.getItemId());
+                if (result.getActualEndTime() != null) {
+                    delayed.setNewEndTime(result.getActualEndTime().toString());
+                }
+                broadcaster.broadcastAuctionEvent(result.getRoomId(), delayed);
+            }
+            if (result.getOldBidderId() != null
+                    && !result.getOldBidderId().equals(result.getUserId())) {
+                broadcaster.sendOutbidNotification(String.valueOf(result.getOldBidderId()),
+                        new OutbidMessage("OUTBID", result.getAmount(),
+                                result.getItemId(), result.getItemName()));
             }
         } catch (Exception e) {
-            log.error("WS 广播失败: itemId={}", item.getId(), e);
+            log.error("WS 广播失败: itemId={}", result.getItemId(), e);
         }
-
-        invalidateAuctionCaches(item);
     }
 
     private String getUserNickSafely(Long userId) {
@@ -492,7 +351,7 @@ public class AuctionServiceImpl implements AuctionService {
 
     @Override
     public AuctionDetailVO getDetail(Long itemId, Long userId) {
-        AuctionDetailVO detail = toDetail(mustGet(itemId));
+        AuctionDetailVO detail = overlayLiveState(toDetail(mustGet(itemId)));
         if (userId == null) return detail;
 
         com.dy.liveauction.service.registration.dto.RegistrationVO registration = registrationService.get(itemId, userId);
@@ -501,6 +360,27 @@ public class AuctionServiceImpl implements AuctionService {
             detail.setRegistrationStatus(registration.getStatus());
             detail.setDepositAmount(registration.getDepositAmount());
         }
+        return detail;
+    }
+
+    private AuctionDetailVO overlayLiveState(AuctionDetailVO detail) {
+        if (detail == null || detail.getStatus() == null || detail.getStatus() != 2) {
+            return detail;
+        }
+        RedisAuctionSnapshot snapshot;
+        try {
+            snapshot = redisBidAdjudicator.getSnapshot(detail.getId());
+        } catch (RuntimeException e) {
+            log.warn("读取竞拍实时状态失败，展示 MySQL 快照: itemId={}", detail.getId(), e);
+            return detail;
+        }
+        if (snapshot == null) return detail;
+        detail.setCurrentPrice(snapshot.currentPrice());
+        detail.setCurrentBidderId(snapshot.currentBidderId());
+        detail.setBidCount(snapshot.bidCount());
+        detail.setActualEndTime(snapshot.actualEndTime());
+        detail.setStatus(snapshot.status());
+        detail.setRedisVersion(snapshot.version());
         return detail;
     }
 

@@ -4,7 +4,6 @@ import com.dy.liveauction.common.exception.BizException;
 import com.dy.liveauction.common.exception.ErrorCode;
 import com.dy.liveauction.dao.entity.AuctionItem;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.RMap;
 import org.redisson.api.RScript;
 import org.redisson.api.RedissonClient;
@@ -17,31 +16,76 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
-@Slf4j
 @Component
 @RequiredArgsConstructor
 public class RedisBidAdjudicator {
 
     private static final ZoneId ZONE = ZoneId.systemDefault();
+    private static final String KEY_PREFIX = "auction:{auction}:";
+
+    private static final String INITIALIZE_SCRIPT = """
+            local stateKey = KEYS[1]
+            local registrantsKey = KEYS[2]
+            local rankingKey = KEYS[3]
+            local endZSetKey = KEYS[4]
+
+            redis.call('DEL', stateKey, registrantsKey, rankingKey)
+            redis.call('HSET', stateKey,
+                'itemId', ARGV[1],
+                'roomId', ARGV[2],
+                'name', ARGV[3],
+                'status', ARGV[4],
+                'startPriceCents', ARGV[5],
+                'currentPriceCents', ARGV[6],
+                'currentBidderId', ARGV[7],
+                'bidCount', ARGV[8],
+                'incrementCents', ARGV[9],
+                'maxPriceCents', ARGV[10],
+                'actualEndTimeMs', ARGV[11],
+                'delaySeconds', ARGV[12],
+                'version', ARGV[13])
+
+            local registrantCount = tonumber(ARGV[14])
+            for i = 1, registrantCount do
+                redis.call('SADD', registrantsKey, ARGV[14 + i])
+            end
+
+            if ARGV[4] == '2' and tonumber(ARGV[11]) > 0 then
+                redis.call('ZADD', endZSetKey, ARGV[11], ARGV[1])
+            else
+                redis.call('ZREM', endZSetKey, ARGV[1])
+            end
+            return 'OK'
+            """;
 
     private static final String BID_SCRIPT = """
             local stateKey = KEYS[1]
             local rankingKey = KEYS[2]
-            local biddersKey = KEYS[3]
+            local registrantsKey = KEYS[3]
             local streamKey = KEYS[4]
             local endZSetKey = KEYS[5]
+            local requestKey = KEYS[6]
 
             local itemId = ARGV[1]
             local userId = ARGV[2]
             local amount = tonumber(ARGV[3])
             local nowMs = tonumber(ARGV[4])
             local requestId = ARGV[5]
+
+            local saved = redis.call('HGET', requestKey, requestId)
+            if saved then
+                return {'DUPLICATE', saved}
+            end
+
+            if redis.call('SISMEMBER', registrantsKey, userId) ~= 1 then
+                return {'NOT_REGISTERED'}
+            end
 
             local status = redis.call('HGET', stateKey, 'status')
             if not status then
@@ -57,6 +101,8 @@ public class RedisBidAdjudicator {
             local endTime = tonumber(redis.call('HGET', stateKey, 'actualEndTimeMs') or '0')
             local delaySeconds = tonumber(redis.call('HGET', stateKey, 'delaySeconds') or '0')
             local oldBidder = redis.call('HGET', stateKey, 'currentBidderId') or ''
+            local roomId = redis.call('HGET', stateKey, 'roomId') or ''
+            local itemName = redis.call('HGET', stateKey, 'name') or ''
 
             if endTime > 0 and endTime <= nowMs then
                 return {'ENDED'}
@@ -91,7 +137,6 @@ public class RedisBidAdjudicator {
                 'currentBidderId', userId,
                 'actualEndTimeMs', newEndTime)
             redis.call('ZADD', rankingKey, amount, userId)
-            redis.call('SADD', biddersKey, userId)
 
             local sold = 0
             if maxPrice >= 0 and amount >= maxPrice then
@@ -104,6 +149,8 @@ public class RedisBidAdjudicator {
                 'event', 'BID_ACCEPTED',
                 'requestId', requestId,
                 'itemId', itemId,
+                'roomId', roomId,
+                'itemName', itemName,
                 'userId', userId,
                 'amountCents', tostring(amount),
                 'oldPriceCents', tostring(currentPrice),
@@ -114,16 +161,15 @@ public class RedisBidAdjudicator {
                 'sold', tostring(sold),
                 'version', tostring(version))
 
-            return {
-                'OK',
-                tostring(currentPrice),
-                oldBidder,
-                tostring(bidCount),
-                tostring(newEndTime),
-                tostring(delayed),
-                tostring(sold),
-                tostring(version)
-            }
+            local serialized = table.concat({
+                tostring(amount), tostring(currentPrice), oldBidder,
+                tostring(bidCount), tostring(newEndTime), tostring(delayed),
+                tostring(sold), tostring(version), roomId, itemName
+            }, '|')
+            redis.call('HSET', requestKey, requestId, serialized)
+            local ttl = math.max(86400, math.ceil((newEndTime - nowMs) / 1000) + 86400)
+            redis.call('EXPIRE', requestKey, ttl)
+            return {'OK', serialized}
             """;
 
     private final RedissonClient redissonClient;
@@ -135,32 +181,84 @@ public class RedisBidAdjudicator {
         return enabled;
     }
 
-    public void initializeAuction(AuctionItem item) {
-        Map<String, String> state = new HashMap<>();
-        state.put("itemId", String.valueOf(item.getId()));
-        state.put("status", String.valueOf(item.getStatus()));
-        state.put("currentPriceCents", String.valueOf(toCents(item.getCurrentPrice())));
-        state.put("currentBidderId", item.getCurrentBidderId() == null ? "" : String.valueOf(item.getCurrentBidderId()));
-        state.put("bidCount", String.valueOf(item.getBidCount() == null ? 0 : item.getBidCount()));
-        state.put("incrementCents", String.valueOf(toCents(item.getIncrementAmount())));
-        state.put("maxPriceCents", item.getMaxPrice() == null ? "-1" : String.valueOf(toCents(item.getMaxPrice())));
-        state.put("actualEndTimeMs", String.valueOf(toMillis(item.getActualEndTime())));
-        state.put("delaySeconds", String.valueOf(item.getDelaySeconds() == null ? 0 : item.getDelaySeconds()));
-        state.put("version", "0");
+    public void initializeAuction(AuctionItem item, Collection<Long> registrantIds) {
+        Collection<Long> safeRegistrantIds = registrantIds == null ? List.of() : registrantIds;
+        List<Object> args = new ArrayList<>();
+        args.add(String.valueOf(item.getId()));
+        args.add(String.valueOf(item.getRoomId()));
+        args.add(item.getName() == null ? "" : item.getName());
+        args.add(String.valueOf(item.getStatus()));
+        args.add(String.valueOf(toCents(item.getStartPrice())));
+        args.add(String.valueOf(toCents(item.getCurrentPrice())));
+        args.add(item.getCurrentBidderId() == null ? "" : String.valueOf(item.getCurrentBidderId()));
+        args.add(String.valueOf(item.getBidCount() == null ? 0 : item.getBidCount()));
+        args.add(String.valueOf(toCents(item.getIncrementAmount())));
+        args.add(item.getMaxPrice() == null ? "-1" : String.valueOf(toCents(item.getMaxPrice())));
+        args.add(String.valueOf(toMillis(item.getActualEndTime())));
+        args.add(String.valueOf(item.getDelaySeconds() == null ? 0 : item.getDelaySeconds()));
+        args.add(String.valueOf(item.getRedisVersion() == null ? 0L : item.getRedisVersion()));
+        args.add(String.valueOf(safeRegistrantIds.size()));
+        safeRegistrantIds.forEach(id -> args.add(String.valueOf(id)));
 
-        RMap<String, String> map = redissonClient.getMap(stateKey(item.getId()), StringCodec.INSTANCE);
-        map.putAll(state);
-        if (item.getStatus() != null && item.getStatus() == 2 && item.getActualEndTime() != null) {
-            redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE)
-                    .add((double) toMillis(item.getActualEndTime()), String.valueOf(item.getId()));
-        }
+        redissonClient.getScript(StringCodec.INSTANCE).eval(
+                RScript.Mode.READ_WRITE,
+                INITIALIZE_SCRIPT,
+                RScript.ReturnType.STATUS,
+                Arrays.asList(
+                        stateKey(item.getId()),
+                        registrantsKey(item.getId()),
+                        rankingKey(item.getId()),
+                        endZSetKey()),
+                args.toArray());
+    }
+
+    public void addRegistrant(Long itemId, Long userId) {
+        redissonClient.getSet(registrantsKey(itemId), StringCodec.INSTANCE).add(String.valueOf(userId));
+    }
+
+    public RedisAuctionSnapshot getSnapshot(Long itemId) {
+        RMap<String, String> map = redissonClient.getMap(stateKey(itemId), StringCodec.INSTANCE);
+        if (!map.isExists()) return null;
+        Map<String, String> state = map.readAllMap();
+        if (state == null || state.get("status") == null) return null;
+        return new RedisAuctionSnapshot(
+                fromCents(parseLong(state.get("currentPriceCents"), 0L)),
+                nullableLong(state.get("currentBidderId")),
+                (int) parseLong(state.get("bidCount"), 0L),
+                fromMillis(parseLong(state.get("actualEndTimeMs"), 0L)),
+                (int) parseLong(state.get("status"), 0L),
+                parseLong(state.get("version"), 0L));
+    }
+
+    public RedisBidAdjudicationResult adjudicate(
+            Long itemId, Long userId, BigDecimal amount, LocalDateTime now, String requestId) {
+        long amountCents = toCents(amount);
+        List<Object> raw = redissonClient.getScript(StringCodec.INSTANCE).eval(
+                RScript.Mode.READ_WRITE,
+                BID_SCRIPT,
+                RScript.ReturnType.MULTI,
+                Arrays.asList(
+                        stateKey(itemId),
+                        rankingKey(itemId),
+                        registrantsKey(itemId),
+                        bidStreamKey(),
+                        endZSetKey(),
+                        requestKey(itemId)),
+                String.valueOf(itemId),
+                String.valueOf(userId),
+                String.valueOf(amountCents),
+                String.valueOf(toMillis(now)),
+                requestId);
+        return parseResult(itemId, userId, raw);
     }
 
     public void clearAuction(Long itemId) {
         redissonClient.getBucket(stateKey(itemId), StringCodec.INSTANCE).delete();
         redissonClient.getScoredSortedSet(rankingKey(itemId), StringCodec.INSTANCE).delete();
-        redissonClient.getSet(biddersKey(itemId), StringCodec.INSTANCE).delete();
-        redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE).remove(String.valueOf(itemId));
+        redissonClient.getSet(registrantsKey(itemId), StringCodec.INSTANCE).delete();
+        redissonClient.getBucket(requestKey(itemId), StringCodec.INSTANCE).delete();
+        redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE)
+                .remove(String.valueOf(itemId));
     }
 
     public void markClosed(Long itemId, int status) {
@@ -168,34 +266,8 @@ public class RedisBidAdjudicator {
         if (map.isExists()) {
             map.put("status", String.valueOf(status));
         }
-        redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE).remove(String.valueOf(itemId));
-    }
-
-    public void addRegistrant(Long itemId, Long userId) {
-        redissonClient.getSet(biddersKey(itemId), StringCodec.INSTANCE).add(String.valueOf(userId));
-    }
-
-    public RedisBidAdjudicationResult adjudicate(AuctionItem item, Long userId, BigDecimal amount, LocalDateTime now) {
-        initializeIfMissing(item);
-
-        long amountCents = toCents(amount);
-        List<Object> raw = redissonClient.getScript(StringCodec.INSTANCE).eval(
-                RScript.Mode.READ_WRITE,
-                BID_SCRIPT,
-                RScript.ReturnType.MULTI,
-                Arrays.asList(
-                        stateKey(item.getId()),
-                        rankingKey(item.getId()),
-                        biddersKey(item.getId()),
-                        bidStreamKey(),
-                        endZSetKey()),
-                String.valueOf(item.getId()),
-                String.valueOf(userId),
-                String.valueOf(amountCents),
-                String.valueOf(toMillis(now)),
-                UUID.randomUUID().toString());
-
-        return parseResult(item.getId(), userId, amount, raw);
+        redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE)
+                .remove(String.valueOf(itemId));
     }
 
     public boolean isCurrentVersion(Long itemId, Long version) {
@@ -203,30 +275,33 @@ public class RedisBidAdjudicator {
         return current != null && Long.parseLong(current.toString()) == version;
     }
 
-    private void initializeIfMissing(AuctionItem item) {
-        RMap<String, String> map = redissonClient.getMap(stateKey(item.getId()), StringCodec.INSTANCE);
-        if (!map.isExists() || map.get("status") == null) {
-            initializeAuction(item);
-        }
-    }
-
-    private RedisBidAdjudicationResult parseResult(Long itemId, Long userId, BigDecimal amount, List<Object> raw) {
+    private RedisBidAdjudicationResult parseResult(Long itemId, Long userId, List<Object> raw) {
         String code = value(raw, 0);
         switch (code) {
             case "OK":
+            case "DUPLICATE":
+                String serialized = value(raw, 1);
+                String[] fields = serialized == null ? new String[0] : serialized.split("\\|", 10);
+                if (fields.length != 10) {
+                    throw new BizException(500, "Redis 出价裁决结果格式错误");
+                }
                 RedisBidAdjudicationResult result = new RedisBidAdjudicationResult();
                 result.setItemId(itemId);
+                result.setRoomId(nullableLong(fields[8]));
+                result.setItemName(fields[9]);
                 result.setUserId(userId);
-                result.setAmount(amount);
-                result.setOldPrice(fromCents(Long.parseLong(value(raw, 1))));
-                String oldBidder = value(raw, 2);
-                result.setOldBidderId(oldBidder == null || oldBidder.isBlank() ? null : Long.valueOf(oldBidder));
-                result.setBidCount(Integer.valueOf(value(raw, 3)));
-                result.setActualEndTime(fromMillis(Long.parseLong(value(raw, 4))));
-                result.setDelayed("1".equals(value(raw, 5)));
-                result.setSold("1".equals(value(raw, 6)));
-                result.setVersion(Long.valueOf(value(raw, 7)));
+                result.setAmount(fromCents(Long.parseLong(fields[0])));
+                result.setOldPrice(fromCents(Long.parseLong(fields[1])));
+                result.setOldBidderId(nullableLong(fields[2]));
+                result.setBidCount(Integer.valueOf(fields[3]));
+                result.setActualEndTime(fromMillis(Long.parseLong(fields[4])));
+                result.setDelayed("1".equals(fields[5]));
+                result.setSold("1".equals(fields[6]));
+                result.setVersion(Long.valueOf(fields[7]));
+                result.setDuplicate("DUPLICATE".equals(code));
                 return result;
+            case "NOT_REGISTERED":
+                throw new BizException(403, "未报名或报名已失效，无法出价");
             case "MISSING":
                 throw new BizException(409, "竞拍实时状态未初始化，请稍后重试");
             case "NOT_ACTIVE":
@@ -236,7 +311,8 @@ public class RedisBidAdjudicator {
             case "CURRENT_WINNER":
                 throw new BizException(400, "您已是当前最高出价者，无需重复出价");
             case "MAX_EXCEEDED":
-                throw new BizException(ErrorCode.BID_TOO_LOW.getCode(), "出价超过封顶价 " + fromCents(Long.parseLong(value(raw, 1))));
+                throw new BizException(ErrorCode.BID_TOO_LOW.getCode(),
+                        "出价超过封顶价 " + fromCents(Long.parseLong(value(raw, 1))));
             case "INCREMENT_INVALID":
                 throw new BizException(ErrorCode.BID_INCREMENT_INVALID.getCode(),
                         ErrorCode.BID_INCREMENT_INVALID.getMessage()
@@ -254,9 +330,7 @@ public class RedisBidAdjudicator {
 
     private long toCents(BigDecimal amount) {
         if (amount == null) return 0L;
-        return amount.setScale(2, RoundingMode.HALF_UP)
-                .movePointRight(2)
-                .longValueExact();
+        return amount.setScale(2, RoundingMode.HALF_UP).movePointRight(2).longValueExact();
     }
 
     private BigDecimal fromCents(long cents) {
@@ -273,23 +347,35 @@ public class RedisBidAdjudicator {
         return LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZONE);
     }
 
-    private String stateKey(Long itemId) {
-        return "auction:" + itemId + ":state";
+    private long parseLong(String value, long fallback) {
+        return value == null || value.isBlank() ? fallback : Long.parseLong(value);
     }
 
-    private String rankingKey(Long itemId) {
-        return "auction:" + itemId + ":ranking";
+    private Long nullableLong(String value) {
+        return value == null || value.isBlank() ? null : Long.valueOf(value);
     }
 
-    private String biddersKey(Long itemId) {
-        return "auction:" + itemId + ":bidders";
+    public static String rankingKey(Long itemId) {
+        return KEY_PREFIX + itemId + ":ranking";
     }
 
-    private String bidStreamKey() {
-        return "auction:bid:stream";
+    private static String stateKey(Long itemId) {
+        return KEY_PREFIX + itemId + ":state";
     }
 
-    private String endZSetKey() {
-        return "auction:end:zset";
+    private static String registrantsKey(Long itemId) {
+        return KEY_PREFIX + itemId + ":registrants";
+    }
+
+    private static String requestKey(Long itemId) {
+        return KEY_PREFIX + itemId + ":requests";
+    }
+
+    private static String bidStreamKey() {
+        return KEY_PREFIX + "bid:stream";
+    }
+
+    private static String endZSetKey() {
+        return KEY_PREFIX + "end:zset";
     }
 }

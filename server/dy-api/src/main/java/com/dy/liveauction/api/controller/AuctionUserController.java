@@ -9,6 +9,9 @@ import com.dy.liveauction.dao.entity.Order;
 import com.dy.liveauction.dao.mapper.BidMapper;
 import com.dy.liveauction.service.auction.AuctionService;
 import com.dy.liveauction.service.auction.dto.AuctionDetailVO;
+import com.dy.liveauction.service.auction.dto.BidRequest;
+import com.dy.liveauction.service.auction.dto.BidResultVO;
+import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
 import com.dy.liveauction.service.order.OrderService;
 import com.dy.liveauction.service.registration.AuctionRegistrationService;
 import com.dy.liveauction.service.registration.dto.RegistrationVO;
@@ -50,12 +53,13 @@ public class AuctionUserController {
 
     /** 出价 */
     @PostMapping("/auction/{id}/bid")
-    public Result<AuctionItem> bid(@PathVariable Long id,
-                                    @RequestParam BigDecimal amount,
-                                    HttpServletRequest request) {
-        Long userId = (Long) request.getAttribute("userId");
+    public Result<BidResultVO> bid(@PathVariable Long id,
+                                   @RequestBody BidRequest request,
+                                   HttpServletRequest servletRequest) {
+        Long userId = (Long) servletRequest.getAttribute("userId");
         if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
-        return Result.ok(auctionService.placeBid(id, userId, amount));
+        return Result.ok(auctionService.placeBid(
+                id, userId, request.getAmount(), request.getRequestId()));
     }
 
     @PostMapping("/auction/{id}/register")
@@ -110,7 +114,8 @@ public class AuctionUserController {
     /** 实时排行榜 Top 20 */
     @GetMapping("/auction/{id}/ranking")
     public Result<List<Map<String, Object>>> ranking(@PathVariable Long id) {
-        RScoredSortedSet<String> set = redissonClient.getScoredSortedSet("auction:" + id + ":ranking");
+        RScoredSortedSet<String> set =
+                redissonClient.getScoredSortedSet(RedisBidAdjudicator.rankingKey(id));
         Collection<String> topIds = set.valueRangeReversed(0, 19);
         List<Map<String, Object>> list = new ArrayList<>();
         int rank = 1;

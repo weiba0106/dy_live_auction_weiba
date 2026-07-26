@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.dy.liveauction.dao.entity.AuctionItem;
 import com.dy.liveauction.service.auction.dto.AuctionCreateRequest;
 import com.dy.liveauction.service.auction.dto.AuctionDetailVO;
+import com.dy.liveauction.service.auction.dto.BidResultVO;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -31,7 +32,7 @@ public interface AuctionService {
     void startAuction(Long itemId);
 
     /** 用户出价 */
-    AuctionItem placeBid(Long itemId, Long userId, BigDecimal amount);
+    BidResultVO placeBid(Long itemId, Long userId, BigDecimal amount, String requestId);
 
     /** 结束竞拍 */
     void endAuction(Long itemId);

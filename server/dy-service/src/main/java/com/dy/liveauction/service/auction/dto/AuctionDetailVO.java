@@ -25,6 +25,7 @@ public class AuctionDetailVO {
     private Integer durationMinutes;
     private Integer delaySeconds;
     private BigDecimal currentPrice;
+    private Long currentBidderId;
     private String currentBidderName;
     private Integer bidCount;
     private LocalDateTime startTime;
@@ -32,6 +33,7 @@ public class AuctionDetailVO {
     private LocalDateTime actualEndTime;
     private Integer status;
     private String statusDesc;
+    private Long redisVersion;
 
     public static AuctionDetailVO from(AuctionItem item) {
         AuctionDetailVO vo = new AuctionDetailVO();
@@ -52,12 +54,14 @@ public class AuctionDetailVO {
         vo.setDurationMinutes(item.getDurationMinutes());
         vo.setDelaySeconds(item.getDelaySeconds());
         vo.setCurrentPrice(item.getCurrentPrice());
+        vo.setCurrentBidderId(item.getCurrentBidderId());
         vo.setBidCount(item.getBidCount());
         vo.setStartTime(item.getStartTime());
         vo.setPlannedEndTime(item.getPlannedEndTime());
         vo.setActualEndTime(item.getActualEndTime());
         vo.setStatus(item.getStatus());
         vo.setStatusDesc(statusText(item.getStatus()));
+        vo.setRedisVersion(item.getRedisVersion());
         return vo;
     }
 

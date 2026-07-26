@@ -2,9 +2,10 @@ package com.dy.liveauction.service.auction.dto;
 
 import lombok.Data;
 
+import java.math.BigDecimal;
+
 @Data
 public class BidRequest {
-    private Long itemId;
-    private Long userId;
-    private java.math.BigDecimal amount;
+    private BigDecimal amount;
+    private String requestId;
 }

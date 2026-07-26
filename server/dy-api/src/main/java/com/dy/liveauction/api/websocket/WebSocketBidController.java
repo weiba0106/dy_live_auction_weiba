@@ -27,8 +27,10 @@ public class WebSocketBidController {
         Long itemId = Long.valueOf(payload.get("itemId").toString());
         Long userId = Long.valueOf(principal.getName());
         BigDecimal amount = new BigDecimal(payload.get("amount").toString());
+        String requestId = payload.get("requestId") == null ? null : payload.get("requestId").toString();
 
-        log.info("WS 出价: itemId={}, userId={}, amount={}", itemId, userId, amount);
-        auctionService.placeBid(itemId, userId, amount);
+        log.info("WS 出价: itemId={}, userId={}, amount={}, requestId={}",
+                itemId, userId, amount, requestId);
+        auctionService.placeBid(itemId, userId, amount, requestId);
     }
 }

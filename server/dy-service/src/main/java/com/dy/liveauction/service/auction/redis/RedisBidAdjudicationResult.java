@@ -8,6 +8,8 @@ import java.time.LocalDateTime;
 @Data
 public class RedisBidAdjudicationResult {
     private Long itemId;
+    private Long roomId;
+    private String itemName;
     private Long userId;
     private BigDecimal amount;
     private BigDecimal oldPrice;
@@ -17,4 +19,5 @@ public class RedisBidAdjudicationResult {
     private boolean delayed;
     private boolean sold;
     private Long version;
+    private boolean duplicate;
 }
