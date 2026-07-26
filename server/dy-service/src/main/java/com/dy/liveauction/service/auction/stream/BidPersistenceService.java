@@ -61,11 +61,16 @@ public class BidPersistenceService {
         }
 
         boolean matchingVersion = event.version() == persistedVersion;
-        boolean matchingBidder = Objects.equals(event.userId(), item.getCurrentBidderId())
-                || Objects.equals(event.userId(), item.getWinnerId());
+        boolean matchingBidder = open
+                ? Objects.equals(event.userId(), item.getCurrentBidderId())
+                : Objects.equals(event.userId(), item.getWinnerId());
         if (matchingVersion && matchingBidder) {
             bidMapper.invalidateActiveBids(event.itemId());
-            bidMapper.markValidByRequestId(event.requestId());
+            int marked = bidMapper.markValidByRequestId(event.requestId());
+            if (marked != 1) {
+                throw new IllegalStateException(
+                        "Failed to mark accepted bid valid: " + event.requestId());
+            }
         }
     }
 }

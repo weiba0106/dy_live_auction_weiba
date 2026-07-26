@@ -14,6 +14,7 @@ import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
@@ -41,6 +42,7 @@ class BidPersistenceServiceTest {
         when(itemMapper.updateSnapshotIfNewer(
                 eq(7L), eq(3L), eq(new BigDecimal("850.25")), eq(9L), eq(4),
                 eq(LocalDateTime.of(2026, 7, 26, 20, 0)))).thenReturn(1);
+        when(bidMapper.markValidByRequestId("req-1")).thenReturn(1);
 
         service.persist(event("req-1", 3L, 9L));
 
@@ -106,8 +108,9 @@ class BidPersistenceServiceTest {
 
     @Test
     void matchingFinalVersionAndWinnerMarksTheLateWinningBidWithoutChangingTerminalSnapshot() {
-        when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item(4, 3L, 9L, 9L));
+        when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item(4, 3L, 8L, 9L));
         when(bidMapper.existsByRequestId("req-final")).thenReturn(false);
+        when(bidMapper.markValidByRequestId("req-final")).thenReturn(1);
 
         service.persist(event("req-final", 3L, 9L));
 
@@ -115,6 +118,32 @@ class BidPersistenceServiceTest {
                 any(), any(), any(), any(), any(), any());
         verify(bidMapper).invalidateActiveBids(7L);
         verify(bidMapper).markValidByRequestId("req-final");
+    }
+
+    @Test
+    void terminalBidderFromTheOldOpenSnapshotCannotInvalidateTheSettledWinner() {
+        when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item(4, 3L, 8L, 9L));
+        when(bidMapper.existsByRequestId("req-loser")).thenReturn(false);
+
+        service.persist(event("req-loser", 3L, 8L));
+
+        verify(itemMapper, never()).updateSnapshotIfNewer(
+                any(), any(), any(), any(), any(), any());
+        verify(bidMapper, never()).invalidateActiveBids(any());
+        verify(bidMapper, never()).markValidByRequestId(any());
+    }
+
+    @Test
+    void failureToMarkTheMatchingBidValidFailsTheTransaction() {
+        when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item(2, 2L, 8L, null));
+        when(bidMapper.existsByRequestId("req-1")).thenReturn(false);
+        when(itemMapper.updateSnapshotIfNewer(
+                eq(7L), eq(3L), any(), eq(9L), eq(4), any())).thenReturn(1);
+        when(bidMapper.markValidByRequestId("req-1")).thenReturn(0);
+
+        assertThatThrownBy(() -> service.persist(event("req-1", 3L, 9L)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("req-1");
     }
 
     private AuctionItem item(int status, Long version, Long currentBidderId, Long winnerId) {

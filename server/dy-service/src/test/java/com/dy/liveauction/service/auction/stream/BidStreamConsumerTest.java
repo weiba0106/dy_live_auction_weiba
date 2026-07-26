@@ -2,10 +2,10 @@ package com.dy.liveauction.service.auction.stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.redisson.api.AutoClaimResult;
 import org.redisson.api.PendingEntry;
+import org.redisson.api.RScript;
 import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.StreamMessageId;
@@ -16,6 +16,7 @@ import org.redisson.client.codec.StringCodec;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -45,14 +47,14 @@ class BidStreamConsumerTest {
     private final RedissonClient redissonClient = mock(RedissonClient.class);
     private final BidPersistenceService persistenceService = mock(BidPersistenceService.class);
     private final RStream<String, String> stream = mock(RStream.class);
-    private final RStream<String, String> dlq = mock(RStream.class);
+    private final RScript script = mock(RScript.class);
     private BidStreamConsumer consumer;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
         doReturn(stream).when(redissonClient).getStream(STREAM_KEY, StringCodec.INSTANCE);
-        doReturn(dlq).when(redissonClient).getStream(DLQ_KEY, StringCodec.INSTANCE);
+        doReturn(script).when(redissonClient).getScript(StringCodec.INSTANCE);
         consumer = new BidStreamConsumer(
                 redissonClient, persistenceService, GROUP, CONSUMER_NAME, 50, 30_000L, 5);
     }
@@ -146,36 +148,41 @@ class BidStreamConsumerTest {
 
         verify(persistenceService).persist(any(BidAcceptedEvent.class));
         verify(stream).ack(GROUP, messageId);
-        verify(dlq, never()).addAll(any());
+        verify(script, never()).eval(
+                any(RScript.Mode.class), anyString(), any(RScript.ReturnType.class),
+                any(List.class), any());
     }
 
     @Test
-    void recoveryAfterFiveFailedDeliveriesDeadLettersWithoutASixthPersistenceAttempt() {
+    void fifthFailedDeliveryAtomicallyDeadLettersTheRealFailureWithoutADirectAck() {
         StreamMessageId messageId = messageId();
         Map<String, String> original = payload();
+        doThrow(new IllegalStateException("mysql unavailable"))
+                .when(persistenceService).persist(any(BidAcceptedEvent.class));
         when(stream.autoClaim(
                 GROUP, CONSUMER_NAME, 30_000L, TimeUnit.MILLISECONDS,
                 StreamMessageId.MIN, 50))
                 .thenReturn(new AutoClaimResult<>(
                         StreamMessageId.MIN, Map.of(messageId, original)));
         when(stream.listPending(GROUP, messageId, messageId, 1))
-                .thenReturn(List.of(new PendingEntry(messageId, CONSUMER_NAME, 31_000L, 6L)));
+                .thenReturn(List.of(new PendingEntry(messageId, CONSUMER_NAME, 31_000L, 5L)));
 
         consumer.recoverPending();
 
-        verify(persistenceService, never()).persist(any());
-        ArgumentCaptor<Map<String, String>> deadCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(dlq).addAll(deadCaptor.capture());
-        Map<String, String> dead = deadCaptor.getValue();
-        assertThat(dead).containsAllEntriesOf(original);
-        assertThat(dead.get("originalStreamId")).isEqualTo(messageId.toString());
-        assertThat(dead.get("failedAtMs")).matches("\\d+");
-        assertThat(dead.get("reason")).isEqualTo("MaxDeliveriesExceededException");
-        verify(stream).ack(GROUP, messageId);
+        verify(persistenceService).persist(any(BidAcceptedEvent.class));
+        AtomicDlqCall dlqCall = atomicDlqCall();
+        assertThat(dlqCall.keys()).containsExactly(STREAM_KEY, DLQ_KEY);
+        assertThat(dlqCall.group()).isEqualTo(GROUP);
+        assertThat(dlqCall.messageId()).isEqualTo(messageId.toString());
+        assertThat(dlqCall.fields()).containsAllEntriesOf(original);
+        assertThat(dlqCall.fields().get("originalStreamId")).isEqualTo(messageId.toString());
+        assertThat(dlqCall.fields().get("failedAtMs")).matches("\\d+");
+        assertThat(dlqCall.fields().get("reason")).isEqualTo("IllegalStateException");
+        verify(stream, never()).ack(anyString(), any(StreamMessageId.class));
     }
 
     @Test
-    void malformedPendingPayloadCanEventuallyReachDlqWithoutBeingSilentlyLost() {
+    void malformedFifthDeliveryAtomicallyDeadLettersItsRealParsingFailure() {
         StreamMessageId messageId = messageId();
         Map<String, String> malformed = payload();
         malformed.remove("requestId");
@@ -185,15 +192,69 @@ class BidStreamConsumerTest {
                 .thenReturn(new AutoClaimResult<>(
                         StreamMessageId.MIN, Map.of(messageId, malformed)));
         when(stream.listPending(GROUP, messageId, messageId, 1))
-                .thenReturn(List.of(new PendingEntry(messageId, CONSUMER_NAME, 31_000L, 6L)));
+                .thenReturn(List.of(new PendingEntry(messageId, CONSUMER_NAME, 31_000L, 5L)));
 
         consumer.recoverPending();
 
         verify(persistenceService, never()).persist(any());
-        ArgumentCaptor<Map<String, String>> deadCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(dlq).addAll(deadCaptor.capture());
-        assertThat(deadCaptor.getValue().get("reason")).isEqualTo("IllegalArgumentException");
-        verify(stream).ack(GROUP, messageId);
+        assertThat(atomicDlqCall().fields().get("reason"))
+                .isEqualTo("IllegalArgumentException");
+        verify(stream, never()).ack(anyString(), any(StreamMessageId.class));
+    }
+
+    @Test
+    void atomicDeadLetterFailureLeavesTheSourceMessagePending() {
+        StreamMessageId messageId = messageId();
+        doThrow(new IllegalStateException("mysql unavailable"))
+                .when(persistenceService).persist(any(BidAcceptedEvent.class));
+        when(stream.autoClaim(
+                GROUP, CONSUMER_NAME, 30_000L, TimeUnit.MILLISECONDS,
+                StreamMessageId.MIN, 50))
+                .thenReturn(new AutoClaimResult<>(
+                        StreamMessageId.MIN, Map.of(messageId, payload())));
+        when(stream.listPending(GROUP, messageId, messageId, 1))
+                .thenReturn(List.of(new PendingEntry(messageId, CONSUMER_NAME, 31_000L, 5L)));
+        doThrow(new RedisException("script unavailable")).when(script).eval(
+                eq(RScript.Mode.READ_WRITE),
+                anyString(),
+                eq(RScript.ReturnType.VALUE),
+                any(List.class),
+                any());
+
+        assertThatThrownBy(consumer::recoverPending)
+                .isInstanceOf(RedisException.class)
+                .hasMessageContaining("script unavailable");
+
+        verify(stream, never()).ack(anyString(), any(StreamMessageId.class));
+    }
+
+    @Test
+    void pendingRecoveryAdvancesTheAutoClaimCursorAndResetsItAfterTheTail() {
+        StreamMessageId next = new StreamMessageId(5000L, 0L);
+        when(stream.autoClaim(
+                GROUP, CONSUMER_NAME, 30_000L, TimeUnit.MILLISECONDS,
+                StreamMessageId.MIN, 50))
+                .thenReturn(new AutoClaimResult<>(next, Map.of()))
+                .thenReturn(new AutoClaimResult<>(StreamMessageId.MIN, Map.of()));
+        when(stream.autoClaim(
+                GROUP, CONSUMER_NAME, 30_000L, TimeUnit.MILLISECONDS,
+                next, 50))
+                .thenReturn(new AutoClaimResult<>(StreamMessageId.MIN, Map.of()));
+
+        consumer.recoverPending();
+        consumer.recoverPending();
+        consumer.recoverPending();
+
+        InOrder order = inOrder(stream);
+        order.verify(stream).autoClaim(
+                GROUP, CONSUMER_NAME, 30_000L, TimeUnit.MILLISECONDS,
+                StreamMessageId.MIN, 50);
+        order.verify(stream).autoClaim(
+                GROUP, CONSUMER_NAME, 30_000L, TimeUnit.MILLISECONDS,
+                next, 50);
+        order.verify(stream).autoClaim(
+                GROUP, CONSUMER_NAME, 30_000L, TimeUnit.MILLISECONDS,
+                StreamMessageId.MIN, 50);
     }
 
     private StreamMessageId messageId() {
@@ -222,5 +283,30 @@ class BidStreamConsumerTest {
         payload.put("sold", "0");
         payload.put("version", "3");
         return payload;
+    }
+
+    private AtomicDlqCall atomicDlqCall() {
+        var invocations = new ArrayList<>(mockingDetails(script).getInvocations());
+        assertThat(invocations).hasSize(1);
+        Object[] raw = invocations.get(0).getRawArguments();
+        assertThat(raw[0]).isEqualTo(RScript.Mode.READ_WRITE);
+        assertThat(raw[2]).isEqualTo(RScript.ReturnType.VALUE);
+        @SuppressWarnings("unchecked")
+        List<Object> keys = (List<Object>) raw[3];
+        Object[] argv = (Object[]) raw[4];
+        assertThat(argv.length).isGreaterThanOrEqualTo(4);
+        Map<String, String> fields = new LinkedHashMap<>();
+        for (int i = 2; i < argv.length; i += 2) {
+            fields.put(String.valueOf(argv[i]), String.valueOf(argv[i + 1]));
+        }
+        return new AtomicDlqCall(
+                keys, String.valueOf(argv[0]), String.valueOf(argv[1]), fields);
+    }
+
+    private record AtomicDlqCall(
+            List<Object> keys,
+            String group,
+            String messageId,
+            Map<String, String> fields) {
     }
 }

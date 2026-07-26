@@ -3,6 +3,7 @@ package com.dy.liveauction.service.auction.stream;
 import lombok.extern.slf4j.Slf4j;
 import org.redisson.api.AutoClaimResult;
 import org.redisson.api.PendingEntry;
+import org.redisson.api.RScript;
 import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.StreamMessageId;
@@ -17,6 +18,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,15 +30,21 @@ public class BidStreamConsumer {
 
     static final String STREAM_KEY = "auction:{auction}:bid:stream";
     static final String DLQ_KEY = "auction:{auction}:bid:dlq";
+    private static final String DEAD_LETTER_LUA = """
+            local deadId = redis.call('XADD', KEYS[2], '*', unpack(ARGV, 3))
+            redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
+            return deadId
+            """;
 
     private final BidPersistenceService persistenceService;
     private final RStream<String, String> stream;
-    private final RStream<String, String> dlq;
+    private final RScript script;
     private final String group;
     private final String consumerName;
     private final int batchSize;
     private final long pendingIdleMs;
     private final int maxDeliveries;
+    private StreamMessageId claimCursor = StreamMessageId.MIN;
 
     public BidStreamConsumer(
             RedissonClient redissonClient,
@@ -52,7 +60,7 @@ public class BidStreamConsumer {
         }
         this.persistenceService = persistenceService;
         this.stream = redissonClient.getStream(STREAM_KEY, StringCodec.INSTANCE);
-        this.dlq = redissonClient.getStream(DLQ_KEY, StringCodec.INSTANCE);
+        this.script = redissonClient.getScript(StringCodec.INSTANCE);
         this.group = group;
         this.consumerName = consumerName;
         this.batchSize = batchSize;
@@ -91,8 +99,7 @@ public class BidStreamConsumer {
 
     boolean process(StreamMessageId messageId, Map<String, String> payload) {
         try {
-            BidAcceptedEvent event = BidAcceptedEvent.parse(messageId, payload);
-            persistenceService.persist(event);
+            persist(messageId, payload);
             stream.ack(group, messageId);
             return true;
         } catch (RuntimeException exception) {
@@ -102,15 +109,22 @@ public class BidStreamConsumer {
         }
     }
 
-    void recoverPending() {
+    synchronized void recoverPending() {
         AutoClaimResult<String, String> claimed = stream.autoClaim(
                 group,
                 consumerName,
                 pendingIdleMs,
                 TimeUnit.MILLISECONDS,
-                StreamMessageId.MIN,
+                claimCursor,
                 batchSize);
-        if (claimed == null || claimed.getMessages() == null) {
+        if (claimed == null) {
+            claimCursor = StreamMessageId.MIN;
+            return;
+        }
+        StreamMessageId nextId = claimed.getNextId();
+        claimCursor = nextId == null || StreamMessageId.MIN.equals(nextId)
+                ? StreamMessageId.MIN : nextId;
+        if (claimed.getMessages() == null) {
             return;
         }
 
@@ -118,11 +132,27 @@ public class BidStreamConsumer {
                 : claimed.getMessages().entrySet()) {
             StreamMessageId messageId = message.getKey();
             long deliveries = deliveryCount(messageId);
-            if (deliveries > maxDeliveries) {
-                deadLetter(messageId, message.getValue());
-            } else {
+            if (deliveries < maxDeliveries) {
                 process(messageId, message.getValue());
+                continue;
             }
+            if (deliveries > maxDeliveries) {
+                deadLetterAtomically(
+                        messageId,
+                        message.getValue(),
+                        "MaxDeliveriesExceededException");
+                continue;
+            }
+            try {
+                persist(messageId, message.getValue());
+            } catch (RuntimeException failure) {
+                deadLetterAtomically(
+                        messageId,
+                        message.getValue(),
+                        failure.getClass().getSimpleName());
+                continue;
+            }
+            stream.ack(group, messageId);
         }
     }
 
@@ -135,23 +165,33 @@ public class BidStreamConsumer {
         return entries.get(0).getLastTimeDelivered();
     }
 
-    private void deadLetter(
+    private void persist(
             StreamMessageId messageId, Map<String, String> payload) {
+        BidAcceptedEvent event = BidAcceptedEvent.parse(messageId, payload);
+        persistenceService.persist(event);
+    }
+
+    private void deadLetterAtomically(
+            StreamMessageId messageId,
+            Map<String, String> payload,
+            String reason) {
         Map<String, String> dead = new LinkedHashMap<>(payload);
         dead.put("originalStreamId", messageId.toString());
         dead.put("failedAtMs", String.valueOf(System.currentTimeMillis()));
-        dead.put("reason", failureReason(messageId, payload));
-        dlq.addAll(dead);
-        stream.ack(group, messageId);
-    }
+        dead.put("reason", reason);
 
-    private String failureReason(
-            StreamMessageId messageId, Map<String, String> payload) {
-        try {
-            BidAcceptedEvent.parse(messageId, payload);
-            return "MaxDeliveriesExceededException";
-        } catch (RuntimeException exception) {
-            return exception.getClass().getSimpleName();
+        List<Object> arguments = new ArrayList<>(2 + dead.size() * 2);
+        arguments.add(group);
+        arguments.add(messageId.toString());
+        for (Map.Entry<String, String> field : dead.entrySet()) {
+            arguments.add(field.getKey());
+            arguments.add(field.getValue());
         }
+        script.eval(
+                RScript.Mode.READ_WRITE,
+                DEAD_LETTER_LUA,
+                RScript.ReturnType.VALUE,
+                List.of(STREAM_KEY, DLQ_KEY),
+                arguments.toArray());
     }
 }
