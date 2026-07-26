@@ -3,6 +3,7 @@ package com.dy.liveauction.service.auction.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.dy.liveauction.common.enums.AuctionStatus;
 import com.dy.liveauction.common.exception.BizException;
 import com.dy.liveauction.common.exception.ErrorCode;
 import com.dy.liveauction.dao.entity.AuctionItem;
@@ -22,6 +23,7 @@ import com.dy.liveauction.service.auction.redis.RedisBidAdjudicationResult;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
 import com.dy.liveauction.service.auction.settlement.AuctionSettlementService;
 import com.dy.liveauction.service.auction.settlement.impl.AuctionCancellationPersistenceService;
+import com.dy.liveauction.service.auction.settlement.impl.AuctionCancellationPersistenceService.PendingCancellationResult;
 import com.dy.liveauction.service.auction.state.AuctionStateMachine;
 import com.dy.liveauction.service.auction.ws.AuctionWsBroadcaster;
 import com.dy.liveauction.service.auction.ws.dto.AuctionEventMessage;
@@ -173,28 +175,54 @@ public class AuctionServiceImpl implements AuctionService {
 
     @Override
     public void cancelAuction(Long itemId, String reason) {
-        AuctionItem item = mustGet(itemId);
-        if (item.getStatus() != null && item.getStatus() == 5) {
+        PendingCancellationResult pendingResult =
+                cancellationPersistenceService.cancelPendingIfPending(itemId, reason);
+        if (pendingResult == PendingCancellationResult.TERMINAL) {
             return;
         }
-        int oldStatus = item.getStatus() == null ? 0 : item.getStatus();
-        RedisAuctionSnapshot cancelled = null;
-        if (item.getStatus() != null
-                && (item.getStatus() == 1 || item.getStatus() == 2)) {
-            cancelled = redisBidAdjudicator.cancelIfOpen(itemId);
-            if (cancelled == null
-                    || cancelled.status() == null
-                    || cancelled.status() != 5) {
-                throw new BizException(409, "Live auction could not be cancelled");
-            }
+        if (pendingResult == PendingCancellationResult.CANCELLED) {
+            cleanPendingRedisBestEffort(itemId);
+            publishCancellationSafely(
+                    itemId, reason, AuctionStatus.PENDING.getCode());
+            return;
         }
-        cancellationPersistenceService.persist(itemId, reason, cancelled);
-        item.setStatus(5);
-        item.setCancelReason(reason);
-        invalidateAuctionCaches(item);
-        eventPublisher.publishEvent(new AuctionStatusChangeEvent(
-                this, itemId, oldStatus, 5, null));
-        broadcastAuctionEventSafely(item, "CANCELLED");
+
+        RedisAuctionSnapshot cancelled = redisBidAdjudicator.cancelIfOpen(itemId);
+        if (cancelled == null
+                || cancelled.status() == null
+                || cancelled.status() != AuctionStatus.CANCELLED.getCode()) {
+            throw new BizException(409, "Live auction could not be cancelled");
+        }
+        cancellationPersistenceService.persistActiveCancellation(
+                itemId, reason, cancelled);
+        publishCancellationSafely(
+                itemId, reason, AuctionStatus.ACTIVE.getCode());
+    }
+
+    private void cleanPendingRedisBestEffort(Long itemId) {
+        try {
+            redisBidAdjudicator.cancelIfOpen(itemId);
+        } catch (RuntimeException e) {
+            log.warn("Pending auction Redis cleanup failed after MySQL cancellation: itemId={}",
+                    itemId, e);
+        }
+    }
+
+    private void publishCancellationSafely(
+            Long itemId, String reason, int oldStatus) {
+        try {
+            AuctionItem item = mustGet(itemId);
+            item.setStatus(AuctionStatus.CANCELLED.getCode());
+            item.setCancelReason(reason);
+            invalidateAuctionCaches(item);
+            eventPublisher.publishEvent(new AuctionStatusChangeEvent(
+                    this, itemId, oldStatus,
+                    AuctionStatus.CANCELLED.getCode(), null));
+            broadcastAuctionEventSafely(item, "CANCELLED");
+        } catch (RuntimeException e) {
+            log.warn("Post-cancellation cache/event work failed: itemId={}",
+                    itemId, e);
+        }
     }
 
     @Override

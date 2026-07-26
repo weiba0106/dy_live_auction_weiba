@@ -5,6 +5,7 @@ import com.dy.liveauction.dao.entity.AuctionItem;
 import com.dy.liveauction.dao.mapper.AuctionItemMapper;
 import com.dy.liveauction.service.auction.redis.RedisAuctionSnapshot;
 import com.dy.liveauction.service.auction.settlement.impl.AuctionCancellationPersistenceService;
+import com.dy.liveauction.service.auction.settlement.impl.AuctionCancellationPersistenceService.PendingCancellationResult;
 import com.dy.liveauction.service.fund.DepositSettlementService;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -34,15 +35,41 @@ class AuctionCancellationPersistenceServiceTest {
     void pendingCancellationLocksMysqlThenMarksTerminalAndReleasesAllInOneCall() {
         AuctionItem pending = item(AuctionStatus.PENDING);
         when(items.selectByIdForUpdate(7L)).thenReturn(pending);
+        when(items.cancelPendingIfPending(7L, "merchant cancelled")).thenReturn(1);
 
-        persistence.persist(7L, "merchant cancelled", null);
+        PendingCancellationResult result =
+                persistence.cancelPendingIfPending(7L, "merchant cancelled");
 
-        assertThat(pending.getStatus()).isEqualTo(AuctionStatus.CANCELLED.getCode());
-        assertThat(pending.getCancelReason()).isEqualTo("merchant cancelled");
+        assertThat(result).isEqualTo(PendingCancellationResult.CANCELLED);
         InOrder order = inOrder(items, deposits);
         order.verify(items).selectByIdForUpdate(7L);
-        order.verify(items).updateById(pending);
+        order.verify(items).cancelPendingIfPending(7L, "merchant cancelled");
         order.verify(deposits).releaseAll(7L, "AUCTION_CANCELLED");
+    }
+
+    @Test
+    void pendingConditionalUpdateFailureDoesNotReleaseFunds() {
+        when(items.selectByIdForUpdate(7L))
+                .thenReturn(item(AuctionStatus.PENDING));
+        when(items.cancelPendingIfPending(7L, "merchant cancelled")).thenReturn(0);
+
+        assertThatThrownBy(() ->
+                persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+                .isInstanceOf(RuntimeException.class);
+
+        verify(deposits, never()).releaseAll(any(), any());
+    }
+
+    @Test
+    void rowLockSeeingActiveSignalsRedisFirstPathWithoutReleasingFunds() {
+        when(items.selectByIdForUpdate(7L))
+                .thenReturn(item(AuctionStatus.ACTIVE));
+
+        assertThat(persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+                .isEqualTo(PendingCancellationResult.ACTIVE);
+
+        verify(items, never()).cancelPendingIfPending(any(), any());
+        verify(deposits, never()).releaseAll(any(), any());
     }
 
     @Test
@@ -54,10 +81,12 @@ class AuctionCancellationPersistenceServiceTest {
                 AuctionStatus.SOLD.getCode(), 6L);
 
         assertThatThrownBy(() ->
-                persistence.persist(7L, "merchant cancelled", stillSold))
+                persistence.persistActiveCancellation(
+                        7L, "merchant cancelled", stillSold))
                 .isInstanceOf(RuntimeException.class);
 
-        verify(items, never()).updateById(any());
+        verify(items, never()).cancelOpenFromSnapshot(
+                any(), any(), any(), any(), any(), any(), any());
         verify(deposits, never()).releaseAll(any(), any());
     }
 
@@ -69,15 +98,31 @@ class AuctionCancellationPersistenceServiceTest {
         RedisAuctionSnapshot cancelled = new RedisAuctionSnapshot(
                 new BigDecimal("900.00"), 9L, 5, end,
                 AuctionStatus.CANCELLED.getCode(), 6L);
+        when(items.cancelOpenFromSnapshot(
+                7L, "merchant cancelled", new BigDecimal("900.00"),
+                9L, 5, end, 6L)).thenReturn(1);
 
-        persistence.persist(7L, "merchant cancelled", cancelled);
+        persistence.persistActiveCancellation(7L, "merchant cancelled", cancelled);
 
-        assertThat(active.getStatus()).isEqualTo(AuctionStatus.CANCELLED.getCode());
-        assertThat(active.getCurrentPrice()).isEqualByComparingTo("900.00");
-        assertThat(active.getCurrentBidderId()).isEqualTo(9L);
-        assertThat(active.getActualEndTime()).isEqualTo(end);
-        assertThat(active.getRedisVersion()).isEqualTo(6L);
+        verify(items).cancelOpenFromSnapshot(
+                7L, "merchant cancelled", new BigDecimal("900.00"),
+                9L, 5, end, 6L);
         verify(deposits).releaseAll(7L, "AUCTION_CANCELLED");
+    }
+
+    @Test
+    void guardedActiveCancellationUpdateFailureDoesNotReleaseFunds() {
+        when(items.selectByIdForUpdate(7L))
+                .thenReturn(item(AuctionStatus.ACTIVE));
+        RedisAuctionSnapshot cancelled = new RedisAuctionSnapshot(
+                new BigDecimal("900.00"), 9L, 5, LocalDateTime.now(),
+                AuctionStatus.CANCELLED.getCode(), 6L);
+
+        assertThatThrownBy(() -> persistence.persistActiveCancellation(
+                7L, "merchant cancelled", cancelled))
+                .isInstanceOf(RuntimeException.class);
+
+        verify(deposits, never()).releaseAll(any(), any());
     }
 
     @Test
@@ -85,11 +130,12 @@ class AuctionCancellationPersistenceServiceTest {
         AuctionItem cancelled = item(AuctionStatus.CANCELLED);
         when(items.selectByIdForUpdate(7L)).thenReturn(cancelled);
 
-        persistence.persist(7L, "merchant cancelled",
+        persistence.persistActiveCancellation(7L, "merchant cancelled",
                 new RedisAuctionSnapshot(new BigDecimal("900.00"), 9L, 5,
                         LocalDateTime.now(), AuctionStatus.CANCELLED.getCode(), 6L));
 
-        verify(items, never()).updateById(any());
+        verify(items, never()).cancelOpenFromSnapshot(
+                any(), any(), any(), any(), any(), any(), any());
         verify(deposits, never()).releaseAll(any(), any());
     }
 

@@ -104,14 +104,6 @@ public class AuctionUserController {
         return Result.ok(orderService.listByBuyer(userId));
     }
 
-    /** 支付订单 */
-    @PostMapping("/order/{id}/pay")
-    public Result<Order> payOrder(@PathVariable Long id, HttpServletRequest request) {
-        Long userId = (Long) request.getAttribute("userId");
-        if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
-        return Result.ok(orderService.payOrder(id, userId));
-    }
-
     /** 实时排行榜 Top 20 */
     @GetMapping("/auction/{id}/ranking")
     public Result<List<Map<String, Object>>> ranking(@PathVariable Long id) {

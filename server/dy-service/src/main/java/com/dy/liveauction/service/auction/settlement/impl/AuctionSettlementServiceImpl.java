@@ -50,8 +50,11 @@ public class AuctionSettlementServiceImpl implements AuctionSettlementService {
             throw new BizException(ErrorCode.AUCTION_NOT_FOUND);
         }
         if (isTerminal(item.getStatus())) {
-            return item.getStatus() == AuctionStatus.SOLD.getCode()
-                    ? orderService.findByItemId(itemId) : null;
+            if (item.getStatus().equals(snapshot.status())) {
+                return item.getStatus() == AuctionStatus.SOLD.getCode()
+                        ? orderService.findByItemId(itemId) : null;
+            }
+            throw new BizException(409, "Auction reached a different terminal status");
         }
 
         List<AuctionRegistration> frozen =
@@ -61,8 +64,23 @@ public class AuctionSettlementServiceImpl implements AuctionSettlementService {
             winner = requireWinner(snapshot, frozen);
         }
 
-        persistFinalSnapshot(item, snapshot);
-        auctionItemMapper.updateById(item);
+        if (snapshot.version() == null) {
+            throw new BizException(500, "Missing Redis settlement version");
+        }
+        int updated = auctionItemMapper.finalizeOpenFromSnapshot(
+                itemId,
+                snapshot.status(),
+                snapshot.status() == AuctionStatus.SOLD.getCode()
+                        ? snapshot.currentBidderId() : null,
+                snapshot.currentPrice(),
+                snapshot.currentBidderId(),
+                snapshot.bidCount(),
+                snapshot.actualEndTime(),
+                snapshot.version());
+        if (updated != 1) {
+            throw new BizException(409, "Auction final snapshot was not persisted");
+        }
+        applyFinalSnapshot(item, snapshot);
 
         if (snapshot.status() == AuctionStatus.ENDED.getCode()) {
             depositSettlementService.releaseAll(itemId, "AUCTION_UNSOLD");
@@ -101,7 +119,7 @@ public class AuctionSettlementServiceImpl implements AuctionSettlementService {
         return winner;
     }
 
-    private void persistFinalSnapshot(
+    private void applyFinalSnapshot(
             AuctionItem item, RedisAuctionSnapshot snapshot) {
         item.setCurrentPrice(snapshot.currentPrice());
         item.setCurrentBidderId(snapshot.currentBidderId());

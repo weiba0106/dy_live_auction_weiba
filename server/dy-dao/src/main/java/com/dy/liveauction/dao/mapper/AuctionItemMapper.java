@@ -94,4 +94,61 @@ public interface AuctionItemMapper extends BaseMapper<AuctionItem> {
                               @Param("bidCount") Integer bidCount,
                               @Param("actualEndTime") LocalDateTime actualEndTime);
 
+    @Update("""
+            UPDATE auction_items
+            SET status = 5,
+                winner_id = NULL,
+                cancel_reason = #{reason}
+            WHERE id = #{itemId}
+              AND status = 1
+            """)
+    int cancelPendingIfPending(
+            @Param("itemId") Long itemId, @Param("reason") String reason);
+
+    @Update("""
+            UPDATE auction_items
+            SET status = 5,
+                winner_id = NULL,
+                cancel_reason = #{reason},
+                current_price = #{currentPrice},
+                current_bidder_id = #{currentBidderId},
+                bid_count = #{bidCount},
+                actual_end_time = #{actualEndTime},
+                redis_version = #{redisVersion}
+            WHERE id = #{itemId}
+              AND status IN (1, 2)
+              AND COALESCE(redis_version, 0) <= #{redisVersion}
+            """)
+    int cancelOpenFromSnapshot(
+            @Param("itemId") Long itemId,
+            @Param("reason") String reason,
+            @Param("currentPrice") BigDecimal currentPrice,
+            @Param("currentBidderId") Long currentBidderId,
+            @Param("bidCount") Integer bidCount,
+            @Param("actualEndTime") LocalDateTime actualEndTime,
+            @Param("redisVersion") Long redisVersion);
+
+    @Update("""
+            UPDATE auction_items
+            SET status = #{status},
+                winner_id = #{winnerId},
+                current_price = #{currentPrice},
+                current_bidder_id = #{currentBidderId},
+                bid_count = #{bidCount},
+                actual_end_time = #{actualEndTime},
+                redis_version = #{redisVersion}
+            WHERE id = #{itemId}
+              AND status IN (1, 2)
+              AND COALESCE(redis_version, 0) <= #{redisVersion}
+            """)
+    int finalizeOpenFromSnapshot(
+            @Param("itemId") Long itemId,
+            @Param("status") Integer status,
+            @Param("winnerId") Long winnerId,
+            @Param("currentPrice") BigDecimal currentPrice,
+            @Param("currentBidderId") Long currentBidderId,
+            @Param("bidCount") Integer bidCount,
+            @Param("actualEndTime") LocalDateTime actualEndTime,
+            @Param("redisVersion") Long redisVersion);
+
 }

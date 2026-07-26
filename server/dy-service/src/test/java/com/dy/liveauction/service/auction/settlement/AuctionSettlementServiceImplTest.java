@@ -55,7 +55,7 @@ class AuctionSettlementServiceImplTest {
     void setUp() {
         DepositSettlementService deposits =
                 new DepositSettlementServiceImpl(registrations, users, flows, orders);
-        OrderService orderService = new OrderServiceImpl(orders, users);
+        OrderService orderService = new OrderServiceImpl(orders);
         settlement = new AuctionSettlementServiceImpl(
                 redis, items, registrations, deposits, orderService);
     }
@@ -70,12 +70,18 @@ class AuctionSettlementServiceImplTest {
         when(redis.closeIfDue(7L, epochMillis(settledAt)))
                 .thenReturn(snapshot(AuctionStatus.SOLD, 9L, "1260.00", finalEnd, 12L));
         when(items.selectByIdForUpdate(7L)).thenReturn(item);
+        when(items.finalizeOpenFromSnapshot(
+                7L, AuctionStatus.SOLD.getCode(), 9L,
+                new BigDecimal("1260.00"), 9L, 4, finalEnd, 12L))
+                .thenReturn(1);
         when(registrations.selectFrozenByItem(7L)).thenReturn(List.of(winner, loser));
         when(registrations.transitionStatus(
                 eq(102L), eq(RegistrationStatus.FROZEN.getCode()),
                 eq(RegistrationStatus.RELEASED.getCode()), any(LocalDateTime.class)))
                 .thenReturn(1);
         when(users.releaseDeposit(10L, new BigDecimal("80.00"))).thenReturn(1);
+        when(flows.insert(any(FundFlow.class))).thenReturn(1);
+        when(orders.insert(any(Order.class))).thenReturn(1);
 
         Order result = settlement.settleDueAuction(7L, settledAt);
 
@@ -97,7 +103,9 @@ class AuctionSettlementServiceImplTest {
                 eq(101L), any(Integer.class), any(Integer.class), any(LocalDateTime.class));
 
         InOrder order = inOrder(items, registrations, users, flows, orders);
-        order.verify(items).updateById(item);
+        order.verify(items).finalizeOpenFromSnapshot(
+                7L, AuctionStatus.SOLD.getCode(), 9L,
+                new BigDecimal("1260.00"), 9L, 4, finalEnd, 12L);
         order.verify(registrations).transitionStatus(
                 eq(102L), eq(1), eq(2), any(LocalDateTime.class));
         order.verify(users).releaseDeposit(10L, new BigDecimal("80.00"));
@@ -115,12 +123,17 @@ class AuctionSettlementServiceImplTest {
                 .thenReturn(snapshot(AuctionStatus.ENDED, null, "800.00",
                         settledAt.minusSeconds(1), 3L));
         when(items.selectByIdForUpdate(7L)).thenReturn(item);
+        when(items.finalizeOpenFromSnapshot(
+                eq(7L), eq(AuctionStatus.ENDED.getCode()), eq(null),
+                eq(new BigDecimal("800.00")), eq(null), eq(4),
+                eq(settledAt.minusSeconds(1)), eq(3L))).thenReturn(1);
         when(registrations.selectFrozenByItem(7L)).thenReturn(List.of(first, second));
         when(registrations.transitionStatus(
                 anyLong(), eq(RegistrationStatus.FROZEN.getCode()),
                 eq(RegistrationStatus.RELEASED.getCode()), any(LocalDateTime.class)))
                 .thenReturn(1);
         when(users.releaseDeposit(anyLong(), eq(new BigDecimal("80.00")))).thenReturn(1);
+        when(flows.insert(any(FundFlow.class))).thenReturn(1);
 
         Order result = settlement.settleDueAuction(7L, settledAt);
 
@@ -156,7 +169,8 @@ class AuctionSettlementServiceImplTest {
         verify(users, never()).releaseDeposit(anyLong(), any());
         verify(flows, never()).insert(any());
         verify(orders, never()).insert(any());
-        verify(items, never()).updateById(any());
+        verify(items, never()).finalizeOpenFromSnapshot(
+                any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -176,6 +190,44 @@ class AuctionSettlementServiceImplTest {
         verify(users, never()).releaseDeposit(anyLong(), any());
         verify(flows, never()).insert(any());
         verify(orders, never()).insert(any());
+    }
+
+    @Test
+    void guardedFinalUpdateFailureStopsBeforeFundsAndOrder() {
+        LocalDateTime settledAt = LocalDateTime.of(2026, 7, 26, 20, 0);
+        AuctionRegistration winner = registration(101L, 9L, "80.00");
+        when(redis.closeIfDue(7L, epochMillis(settledAt)))
+                .thenReturn(snapshot(AuctionStatus.SOLD, 9L, "1260.00",
+                        settledAt.minusSeconds(1), 12L));
+        when(items.selectByIdForUpdate(7L)).thenReturn(activeItem());
+        when(registrations.selectFrozenByItem(7L)).thenReturn(List.of(winner));
+
+        assertThatThrownBy(() -> settlement.settleDueAuction(7L, settledAt))
+                .isInstanceOf(RuntimeException.class);
+
+        verify(users, never()).releaseDeposit(anyLong(), any());
+        verify(flows, never()).insert(any());
+        verify(orders, never()).insert(any());
+    }
+
+    @Test
+    void orderInsertReturningZeroFailsSettlement() {
+        LocalDateTime settledAt = LocalDateTime.of(2026, 7, 26, 20, 0);
+        LocalDateTime finalEnd = settledAt.minusSeconds(1);
+        AuctionRegistration winner = registration(101L, 9L, "80.00");
+        when(redis.closeIfDue(7L, epochMillis(settledAt)))
+                .thenReturn(snapshot(AuctionStatus.SOLD, 9L, "1260.00",
+                        finalEnd, 12L));
+        when(items.selectByIdForUpdate(7L)).thenReturn(activeItem());
+        when(items.finalizeOpenFromSnapshot(
+                7L, AuctionStatus.SOLD.getCode(), 9L,
+                new BigDecimal("1260.00"), 9L, 4, finalEnd, 12L))
+                .thenReturn(1);
+        when(registrations.selectFrozenByItem(7L)).thenReturn(List.of(winner));
+
+        assertThatThrownBy(() -> settlement.settleDueAuction(7L, settledAt))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("order");
     }
 
     @Test

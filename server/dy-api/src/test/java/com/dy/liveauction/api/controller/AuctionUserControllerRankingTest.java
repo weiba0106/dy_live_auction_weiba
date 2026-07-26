@@ -17,10 +17,32 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class AuctionUserControllerRankingTest {
+
+    @Test
+    void legacyOrderPaymentRouteIsNotReachableAndCannotTouchOrderFunds() throws Exception {
+        OrderService orders = mock(OrderService.class);
+        AuctionUserController controller = new AuctionUserController(
+                mock(AuctionService.class),
+                mock(BidMapper.class),
+                orders,
+                mock(AuctionRegistrationService.class),
+                mock(RedissonClient.class));
+
+        MockMvcBuilders.standaloneSetup(controller).build()
+                .perform(post("/api/order/88/pay")
+                        .requestAttr("userId", 9L))
+                .andExpect(status().isNotFound());
+
+        verifyNoInteractions(orders);
+    }
 
     @Test
     void rankingReadsCentsWithStringCodecAndReturnsScaleTwoAmount() {

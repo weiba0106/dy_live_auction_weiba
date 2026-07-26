@@ -54,6 +54,7 @@ class DepositSettlementServiceImplTest {
                 eq(RegistrationStatus.RELEASED.getCode()), any(LocalDateTime.class)))
                 .thenReturn(1);
         when(users.releaseDeposit(9L, new BigDecimal("80.00"))).thenReturn(1);
+        when(flows.insert(any(FundFlow.class))).thenReturn(1);
 
         service.release(7L, 9L, "AUCTION_LOST");
 
@@ -98,6 +99,18 @@ class DepositSettlementServiceImplTest {
     }
 
     @Test
+    void releaseLedgerInsertReturningZeroThrowsForTransactionRollback() {
+        when(registrations.selectByItemAndUser(7L, 9L)).thenReturn(frozenRegistration());
+        when(registrations.transitionStatus(
+                eq(101L), eq(1), eq(2), any(LocalDateTime.class))).thenReturn(1);
+        when(users.releaseDeposit(9L, new BigDecimal("80.00"))).thenReturn(1);
+
+        assertThatThrownBy(() -> service.release(7L, 9L, "AUCTION_LOST"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("ledger");
+    }
+
+    @Test
     void offsetWinnerChangesRegistrationAndLedgerButDoesNotTouchFrozenBalance() {
         Order order = winnerOrder();
         when(orders.selectById(88L)).thenReturn(order);
@@ -106,6 +119,7 @@ class DepositSettlementServiceImplTest {
                 eq(101L), eq(RegistrationStatus.FROZEN.getCode()),
                 eq(RegistrationStatus.OFFSET.getCode()), any(LocalDateTime.class)))
                 .thenReturn(1);
+        when(flows.insert(any(FundFlow.class))).thenReturn(1);
 
         service.offsetWinner(88L);
 
@@ -133,6 +147,20 @@ class DepositSettlementServiceImplTest {
     }
 
     @Test
+    void offsetLedgerInsertReturningZeroThrowsForTransactionRollback() {
+        when(orders.selectById(88L)).thenReturn(winnerOrder());
+        when(registrations.selectByItemAndUser(7L, 9L)).thenReturn(frozenRegistration());
+        when(registrations.transitionStatus(
+                eq(101L), eq(RegistrationStatus.FROZEN.getCode()),
+                eq(RegistrationStatus.OFFSET.getCode()), any(LocalDateTime.class)))
+                .thenReturn(1);
+
+        assertThatThrownBy(() -> service.offsetWinner(88L))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("ledger");
+    }
+
+    @Test
     void forfeitWinnerRemovesExactlyTheDepositFromFrozenBeforeWritingLedger() {
         when(orders.selectById(88L)).thenReturn(winnerOrder());
         when(registrations.selectByItemAndUser(7L, 9L)).thenReturn(frozenRegistration());
@@ -141,6 +169,7 @@ class DepositSettlementServiceImplTest {
                 eq(RegistrationStatus.FORFEITED.getCode()), any(LocalDateTime.class)))
                 .thenReturn(1);
         when(users.forfeitDeposit(9L, new BigDecimal("80.00"))).thenReturn(1);
+        when(flows.insert(any(FundFlow.class))).thenReturn(1);
 
         service.forfeitWinner(88L);
 
@@ -168,6 +197,21 @@ class DepositSettlementServiceImplTest {
 
         verify(users, never()).forfeitDeposit(anyLong(), any());
         verify(flows, never()).insert(any());
+    }
+
+    @Test
+    void forfeitLedgerInsertReturningZeroThrowsForTransactionRollback() {
+        when(orders.selectById(88L)).thenReturn(winnerOrder());
+        when(registrations.selectByItemAndUser(7L, 9L)).thenReturn(frozenRegistration());
+        when(registrations.transitionStatus(
+                eq(101L), eq(RegistrationStatus.FROZEN.getCode()),
+                eq(RegistrationStatus.FORFEITED.getCode()), any(LocalDateTime.class)))
+                .thenReturn(1);
+        when(users.forfeitDeposit(9L, new BigDecimal("80.00"))).thenReturn(1);
+
+        assertThatThrownBy(() -> service.forfeitWinner(88L))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("ledger");
     }
 
     private AuctionRegistration frozenRegistration() {

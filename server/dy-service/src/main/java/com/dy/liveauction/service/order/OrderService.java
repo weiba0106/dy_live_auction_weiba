@@ -16,7 +16,5 @@ public interface OrderService {
 
     Order findByItemId(Long itemId);
 
-    Order payOrder(Long orderId, Long buyerId);
-
     List<Order> listByBuyer(Long buyerId);
 }

@@ -15,11 +15,41 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class AuctionCancellationPersistenceService {
 
+    public enum PendingCancellationResult {
+        CANCELLED,
+        ACTIVE,
+        TERMINAL
+    }
+
     private final AuctionItemMapper auctionItemMapper;
     private final DepositSettlementService depositSettlementService;
 
     @Transactional
-    public void persist(
+    public PendingCancellationResult cancelPendingIfPending(
+            Long itemId, String reason) {
+        AuctionItem item = auctionItemMapper.selectByIdForUpdate(itemId);
+        if (item == null) {
+            throw new BizException(ErrorCode.AUCTION_NOT_FOUND);
+        }
+        if (item.getStatus() != null && item.getStatus() == AuctionStatus.PENDING.getCode()) {
+            int updated = auctionItemMapper.cancelPendingIfPending(itemId, reason);
+            if (updated != 1) {
+                throw new BizException(409, "Auction status changed while cancelling");
+            }
+            depositSettlementService.releaseAll(itemId, "AUCTION_CANCELLED");
+            return PendingCancellationResult.CANCELLED;
+        }
+        if (item.getStatus() != null && item.getStatus() == AuctionStatus.ACTIVE.getCode()) {
+            return PendingCancellationResult.ACTIVE;
+        }
+        if (isTerminal(item.getStatus())) {
+            return PendingCancellationResult.TERMINAL;
+        }
+        throw new BizException(409, "Auction has an invalid status");
+    }
+
+    @Transactional
+    public void persistActiveCancellation(
             Long itemId, String reason, RedisAuctionSnapshot redisSnapshot) {
         AuctionItem item = auctionItemMapper.selectByIdForUpdate(itemId);
         if (item == null) {
@@ -29,27 +59,36 @@ public class AuctionCancellationPersistenceService {
                 && item.getStatus() == AuctionStatus.CANCELLED.getCode()) {
             return;
         }
+        if (isTerminal(item.getStatus())) {
+            throw new BizException(409, "Auction reached a different terminal status");
+        }
         if (item.getStatus() == null
-                || (item.getStatus() != AuctionStatus.PENDING.getCode()
-                && item.getStatus() != AuctionStatus.ACTIVE.getCode())) {
-            throw new BizException(409, "Auction is already terminal");
+                || item.getStatus() != AuctionStatus.ACTIVE.getCode()) {
+            throw new BizException(409, "Auction is no longer active");
         }
-        if (item.getStatus() == AuctionStatus.ACTIVE.getCode()) {
-            if (redisSnapshot == null
-                    || redisSnapshot.status() == null
-                    || redisSnapshot.status() != AuctionStatus.CANCELLED.getCode()) {
-                throw new BizException(409, "Live auction was not cancelled in Redis");
-            }
-            item.setCurrentPrice(redisSnapshot.currentPrice());
-            item.setCurrentBidderId(redisSnapshot.currentBidderId());
-            item.setBidCount(redisSnapshot.bidCount());
-            item.setActualEndTime(redisSnapshot.actualEndTime());
-            item.setRedisVersion(redisSnapshot.version());
+        if (redisSnapshot == null
+                || redisSnapshot.status() == null
+                || redisSnapshot.status() != AuctionStatus.CANCELLED.getCode()
+                || redisSnapshot.version() == null) {
+            throw new BizException(409, "Live auction was not cancelled in Redis");
         }
-        item.setStatus(AuctionStatus.CANCELLED.getCode());
-        item.setWinnerId(null);
-        item.setCancelReason(reason);
-        auctionItemMapper.updateById(item);
+        int updated = auctionItemMapper.cancelOpenFromSnapshot(
+                itemId,
+                reason,
+                redisSnapshot.currentPrice(),
+                redisSnapshot.currentBidderId(),
+                redisSnapshot.bidCount(),
+                redisSnapshot.actualEndTime(),
+                redisSnapshot.version());
+        if (updated != 1) {
+            throw new BizException(409, "Auction final snapshot was not persisted");
+        }
         depositSettlementService.releaseAll(itemId, "AUCTION_CANCELLED");
+    }
+
+    private boolean isTerminal(Integer status) {
+        return status != null && (status == AuctionStatus.ENDED.getCode()
+                || status == AuctionStatus.SOLD.getCode()
+                || status == AuctionStatus.CANCELLED.getCode());
     }
 }

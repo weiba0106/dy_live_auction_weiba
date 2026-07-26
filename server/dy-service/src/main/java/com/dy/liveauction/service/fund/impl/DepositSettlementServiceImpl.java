@@ -93,8 +93,8 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
         }
         String bizNo = "DEPOSIT_RELEASE:" + registration.getItemId()
                 + ":" + registration.getUserId();
-        fundFlowMapper.insert(flow(registration, null, bizNo,
-                FundFlowType.DEPOSIT_RELEASE));
+        requireLedgerInsert(fundFlowMapper.insert(flow(
+                registration, null, bizNo, FundFlowType.DEPOSIT_RELEASE)));
     }
 
     private void transitionWinner(
@@ -126,7 +126,14 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
                 registration.getUserId(), registration.getDepositAmount()) != 1) {
             throw new BizException(500, "Failed to forfeit auction deposit");
         }
-        fundFlowMapper.insert(flow(registration, orderId, bizNo, flowType));
+        requireLedgerInsert(fundFlowMapper.insert(
+                flow(registration, orderId, bizNo, flowType)));
+    }
+
+    private void requireLedgerInsert(int inserted) {
+        if (inserted != 1) {
+            throw new BizException(500, "Failed to write auction fund ledger");
+        }
     }
 
     private void validateRegistration(AuctionRegistration registration) {
