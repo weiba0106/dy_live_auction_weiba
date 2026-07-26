@@ -1,0 +1,157 @@
+package com.dy.liveauction.service.auction.stream;
+
+import lombok.extern.slf4j.Slf4j;
+import org.redisson.api.AutoClaimResult;
+import org.redisson.api.PendingEntry;
+import org.redisson.api.RStream;
+import org.redisson.api.RedissonClient;
+import org.redisson.api.StreamMessageId;
+import org.redisson.api.stream.StreamCreateGroupArgs;
+import org.redisson.api.stream.StreamReadGroupArgs;
+import org.redisson.client.RedisException;
+import org.redisson.client.codec.StringCodec;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.event.ContextRefreshedEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+@Slf4j
+@Service
+public class BidStreamConsumer {
+
+    static final String STREAM_KEY = "auction:{auction}:bid:stream";
+    static final String DLQ_KEY = "auction:{auction}:bid:dlq";
+
+    private final BidPersistenceService persistenceService;
+    private final RStream<String, String> stream;
+    private final RStream<String, String> dlq;
+    private final String group;
+    private final String consumerName;
+    private final int batchSize;
+    private final long pendingIdleMs;
+    private final int maxDeliveries;
+
+    public BidStreamConsumer(
+            RedissonClient redissonClient,
+            BidPersistenceService persistenceService,
+            @Value("${auction.bid.stream.group:auction-bid-persistence}") String group,
+            @Value("${auction.bid.stream.consumer-name:${HOSTNAME:local}-${random.uuid}}")
+            String consumerName,
+            @Value("${auction.bid.stream.batch-size:50}") int batchSize,
+            @Value("${auction.bid.stream.pending-idle-ms:30000}") long pendingIdleMs,
+            @Value("${auction.bid.stream.max-deliveries:5}") int maxDeliveries) {
+        if (batchSize <= 0 || pendingIdleMs <= 0 || maxDeliveries <= 0) {
+            throw new IllegalArgumentException("Stream consumer limits must be positive");
+        }
+        this.persistenceService = persistenceService;
+        this.stream = redissonClient.getStream(STREAM_KEY, StringCodec.INSTANCE);
+        this.dlq = redissonClient.getStream(DLQ_KEY, StringCodec.INSTANCE);
+        this.group = group;
+        this.consumerName = consumerName;
+        this.batchSize = batchSize;
+        this.pendingIdleMs = pendingIdleMs;
+        this.maxDeliveries = maxDeliveries;
+    }
+
+    @EventListener(ContextRefreshedEvent.class)
+    public void initializeGroup() {
+        try {
+            stream.createGroup(StreamCreateGroupArgs.name(group).makeStream());
+        } catch (RedisException exception) {
+            if (exception.getMessage() == null
+                    || !exception.getMessage().contains("BUSYGROUP")) {
+                throw exception;
+            }
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${auction.bid.stream.poll-interval-ms:200}")
+    public void poll() {
+        try {
+            Map<StreamMessageId, Map<String, String>> messages =
+                    stream.readGroup(
+                            group,
+                            consumerName,
+                            StreamReadGroupArgs.neverDelivered()
+                                    .count(batchSize)
+                                    .timeout(Duration.ofMillis(100)));
+            messages.forEach(this::process);
+            recoverPending();
+        } catch (RuntimeException exception) {
+            log.error("Failed to poll accepted bid stream", exception);
+        }
+    }
+
+    boolean process(StreamMessageId messageId, Map<String, String> payload) {
+        try {
+            BidAcceptedEvent event = BidAcceptedEvent.parse(messageId, payload);
+            persistenceService.persist(event);
+            stream.ack(group, messageId);
+            return true;
+        } catch (RuntimeException exception) {
+            log.warn("Accepted bid remains pending: streamId={}, reason={}",
+                    messageId, exception.toString());
+            return false;
+        }
+    }
+
+    void recoverPending() {
+        AutoClaimResult<String, String> claimed = stream.autoClaim(
+                group,
+                consumerName,
+                pendingIdleMs,
+                TimeUnit.MILLISECONDS,
+                StreamMessageId.MIN,
+                batchSize);
+        if (claimed == null || claimed.getMessages() == null) {
+            return;
+        }
+
+        for (Map.Entry<StreamMessageId, Map<String, String>> message
+                : claimed.getMessages().entrySet()) {
+            StreamMessageId messageId = message.getKey();
+            long deliveries = deliveryCount(messageId);
+            if (deliveries > maxDeliveries) {
+                deadLetter(messageId, message.getValue());
+            } else {
+                process(messageId, message.getValue());
+            }
+        }
+    }
+
+    private long deliveryCount(StreamMessageId messageId) {
+        List<PendingEntry> entries =
+                stream.listPending(group, messageId, messageId, 1);
+        if (entries == null || entries.isEmpty()) {
+            return 1L;
+        }
+        return entries.get(0).getLastTimeDelivered();
+    }
+
+    private void deadLetter(
+            StreamMessageId messageId, Map<String, String> payload) {
+        Map<String, String> dead = new LinkedHashMap<>(payload);
+        dead.put("originalStreamId", messageId.toString());
+        dead.put("failedAtMs", String.valueOf(System.currentTimeMillis()));
+        dead.put("reason", failureReason(messageId, payload));
+        dlq.addAll(dead);
+        stream.ack(group, messageId);
+    }
+
+    private String failureReason(
+            StreamMessageId messageId, Map<String, String> payload) {
+        try {
+            BidAcceptedEvent.parse(messageId, payload);
+            return "MaxDeliveriesExceededException";
+        } catch (RuntimeException exception) {
+            return exception.getClass().getSimpleName();
+        }
+    }
+}

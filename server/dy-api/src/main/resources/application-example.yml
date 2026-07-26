@@ -1,0 +1,10 @@
+auction:
+  bid:
+    redis-lua-enabled: true
+    stream:
+      group: auction-bid-persistence
+      consumer-name: ${HOSTNAME:local}-${random.uuid}
+      batch-size: 50
+      pending-idle-ms: 30000
+      max-deliveries: 5
+      poll-interval-ms: 200

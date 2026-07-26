@@ -75,6 +75,24 @@ public interface AuctionItemMapper extends BaseMapper<AuctionItem> {
 
     @Update("""
             UPDATE auction_items
+            SET redis_version = #{redisVersion},
+                current_price = #{newPrice},
+                current_bidder_id = #{userId},
+                bid_count = #{bidCount},
+                actual_end_time = #{actualEndTime}
+            WHERE id = #{itemId}
+              AND redis_version < #{redisVersion}
+              AND status IN (1, 2)
+            """)
+    int updateSnapshotIfNewer(@Param("itemId") Long itemId,
+                              @Param("redisVersion") Long redisVersion,
+                              @Param("newPrice") BigDecimal newPrice,
+                              @Param("userId") Long userId,
+                              @Param("bidCount") Integer bidCount,
+                              @Param("actualEndTime") LocalDateTime actualEndTime);
+
+    @Update("""
+            UPDATE auction_items
             SET status = #{newStatus},
                 winner_id = #{winnerId}
             WHERE id = #{itemId}
