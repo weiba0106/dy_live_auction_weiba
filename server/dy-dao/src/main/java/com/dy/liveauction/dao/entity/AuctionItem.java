@@ -25,6 +25,7 @@ public class AuctionItem {
     private String description;
     private String images;
     private BigDecimal startPrice;
+    private BigDecimal depositRate;
     private BigDecimal incrementAmount;
     private BigDecimal maxPrice;
     private Integer durationMinutes;
@@ -38,4 +39,5 @@ public class AuctionItem {
     private Integer status;
     private Long winnerId;
     private String cancelReason;
+    private Long redisVersion;
 }

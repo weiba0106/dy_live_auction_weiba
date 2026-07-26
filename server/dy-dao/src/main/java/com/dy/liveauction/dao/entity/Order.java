@@ -23,6 +23,12 @@ public class Order {
     private Long buyerId;
     private Long sellerId;
     private BigDecimal finalPrice;
+    private BigDecimal depositAmount;
+    private BigDecimal payableAmount;
     private Integer status;
+    private LocalDateTime payDeadline;
+    private LocalDateTime protectUntil;
     private LocalDateTime paidAt;
+    private LocalDateTime closedAt;
+    private Long version;
 }

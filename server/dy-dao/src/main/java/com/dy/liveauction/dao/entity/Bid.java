@@ -25,4 +25,6 @@ public class Bid {
     private LocalDateTime bidTime;
     private Integer isValid;
     private String clientIp;
+    private String requestId;
+    private Long redisVersion;
 }
