@@ -4,6 +4,8 @@ import com.dy.liveauction.common.result.Result;
 import com.dy.liveauction.dao.mapper.BidMapper;
 import com.dy.liveauction.service.auction.AuctionService;
 import com.dy.liveauction.service.order.OrderService;
+import com.dy.liveauction.service.payment.PaymentService;
+import com.dy.liveauction.service.payment.dto.PaymentResultVO;
 import com.dy.liveauction.service.registration.AuctionRegistrationService;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RScoredSortedSet;
@@ -27,21 +29,30 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class AuctionUserControllerRankingTest {
 
     @Test
-    void legacyOrderPaymentRouteIsNotReachableAndCannotTouchOrderFunds() throws Exception {
+    void authenticatedPaymentRouteDelegatesOnlyToProtectedPaymentService() throws Exception {
         OrderService orders = mock(OrderService.class);
+        PaymentService payments = mock(PaymentService.class);
+        when(payments.pay(88L, 9L, null)).thenReturn(
+                PaymentResultVO.builder()
+                        .orderId(88L)
+                        .orderStatus(2)
+                        .paymentStatus(3)
+                        .build());
         AuctionUserController controller = new AuctionUserController(
                 mock(AuctionService.class),
                 mock(BidMapper.class),
                 orders,
+                payments,
                 mock(AuctionRegistrationService.class),
                 mock(RedissonClient.class));
 
         MockMvcBuilders.standaloneSetup(controller).build()
                 .perform(post("/api/order/88/pay")
                         .requestAttr("userId", 9L))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isOk());
 
         verifyNoInteractions(orders);
+        verify(payments).pay(88L, 9L, null);
     }
 
     @Test
@@ -56,6 +67,7 @@ class AuctionUserControllerRankingTest {
                 mock(AuctionService.class),
                 mock(BidMapper.class),
                 mock(OrderService.class),
+                mock(PaymentService.class),
                 mock(AuctionRegistrationService.class),
                 redissonClient);
 

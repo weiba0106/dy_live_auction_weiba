@@ -8,10 +8,13 @@ import com.dy.liveauction.dao.entity.AuctionRegistration;
 import com.dy.liveauction.dao.entity.Order;
 import com.dy.liveauction.dao.mapper.OrderMapper;
 import com.dy.liveauction.service.order.OrderService;
-import lombok.RequiredArgsConstructor;
+import com.dy.liveauction.service.payment.scheduler.PaymentScheduleQueue;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -19,10 +22,18 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 @Service
-@RequiredArgsConstructor
+@Slf4j
 public class OrderServiceImpl implements OrderService {
 
     private final OrderMapper orderMapper;
+    private final PaymentScheduleQueue paymentScheduleQueue;
+
+    public OrderServiceImpl(
+            OrderMapper orderMapper,
+            PaymentScheduleQueue paymentScheduleQueue) {
+        this.orderMapper = orderMapper;
+        this.paymentScheduleQueue = paymentScheduleQueue;
+    }
 
     @Override
     @Transactional
@@ -32,6 +43,7 @@ public class OrderServiceImpl implements OrderService {
             LocalDateTime settledAt) {
         Order existing = findByItemId(item.getId());
         if (existing != null) {
+            scheduleDeadline(existing);
             return existing;
         }
         if (item.getStatus() == null || item.getStatus() != 4
@@ -64,10 +76,12 @@ public class OrderServiceImpl implements OrderService {
             if (orderMapper.insert(order) != 1) {
                 throw new BizException(500, "Failed to create settlement order");
             }
+            scheduleDeadline(order);
             return order;
         } catch (DuplicateKeyException duplicate) {
             Order concurrent = findByItemId(item.getId());
             if (concurrent != null) {
+                scheduleDeadline(concurrent);
                 return concurrent;
             }
             throw duplicate;
@@ -85,5 +99,35 @@ public class OrderServiceImpl implements OrderService {
     @Override
     public Order findByItemId(Long itemId) {
         return orderMapper.selectByItemId(itemId);
+    }
+
+    private void scheduleDeadline(Order order) {
+        if (order.getId() == null
+                || order.getPayDeadline() == null
+                || order.getStatus() == null
+                || order.getStatus() != OrderStatus.WAIT_PAY.getCode()) {
+            return;
+        }
+        Runnable schedule = () -> {
+            try {
+                paymentScheduleQueue.scheduleDeadline(
+                        order.getId(), order.getPayDeadline());
+            } catch (RuntimeException error) {
+                log.error("Payment deadline scheduling failed; DB recovery remains active: orderId={}",
+                        order.getId(), error);
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            schedule.run();
+                        }
+                    });
+        } else {
+            schedule.run();
+        }
     }
 }

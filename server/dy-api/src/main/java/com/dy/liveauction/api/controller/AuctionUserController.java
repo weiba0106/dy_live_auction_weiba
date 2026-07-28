@@ -13,6 +13,9 @@ import com.dy.liveauction.service.auction.dto.BidRequest;
 import com.dy.liveauction.service.auction.dto.BidResultVO;
 import com.dy.liveauction.service.auction.redis.RedisBidAdjudicator;
 import com.dy.liveauction.service.order.OrderService;
+import com.dy.liveauction.service.payment.PaymentService;
+import com.dy.liveauction.service.payment.dto.PaymentRequest;
+import com.dy.liveauction.service.payment.dto.PaymentResultVO;
 import com.dy.liveauction.service.registration.AuctionRegistrationService;
 import com.dy.liveauction.service.registration.dto.RegistrationVO;
 import lombok.RequiredArgsConstructor;
@@ -36,6 +39,7 @@ public class AuctionUserController {
     private final AuctionService auctionService;
     private final BidMapper bidMapper;
     private final OrderService orderService;
+    private final PaymentService paymentService;
     private final AuctionRegistrationService registrationService;
     private final RedissonClient redissonClient;
 
@@ -102,6 +106,34 @@ public class AuctionUserController {
         Long userId = (Long) request.getAttribute("userId");
         if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
         return Result.ok(orderService.listByBuyer(userId));
+    }
+
+    @PostMapping("/order/{id}/pay")
+    public Result<PaymentResultVO> pay(
+            @PathVariable Long id,
+            @RequestBody(required = false) PaymentRequest request,
+            HttpServletRequest servletRequest) {
+        Long userId = (Long) servletRequest.getAttribute("userId");
+        if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
+        return Result.ok(paymentService.pay(id, userId, request));
+    }
+
+    @GetMapping("/order/{id}/payment-status")
+    public Result<PaymentResultVO> paymentStatus(
+            @PathVariable Long id, HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("userId");
+        if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
+        return Result.ok(paymentService.refresh(id, userId));
+    }
+
+    @PostMapping("/order/{id}/payment-simulation-result")
+    public Result<PaymentResultVO> simulatePaymentResult(
+            @PathVariable Long id,
+            @RequestParam String result,
+            HttpServletRequest request) {
+        Long userId = (Long) request.getAttribute("userId");
+        if (userId == null) throw new BizException(ErrorCode.UNAUTHORIZED);
+        return Result.ok(paymentService.simulateResult(id, userId, result));
     }
 
     /** 实时排行榜 Top 20 */

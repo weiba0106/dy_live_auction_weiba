@@ -19,6 +19,7 @@ import com.dy.liveauction.service.fund.DepositSettlementService;
 import com.dy.liveauction.service.fund.impl.DepositSettlementServiceImpl;
 import com.dy.liveauction.service.order.OrderService;
 import com.dy.liveauction.service.order.impl.OrderServiceImpl;
+import com.dy.liveauction.service.payment.scheduler.PaymentScheduleQueue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -49,13 +50,16 @@ class AuctionSettlementServiceImplTest {
     private final UserMapper users = mock(UserMapper.class);
     private final FundFlowMapper flows = mock(FundFlowMapper.class);
     private final OrderMapper orders = mock(OrderMapper.class);
+    private final PaymentScheduleQueue paymentSchedules =
+            mock(PaymentScheduleQueue.class);
     private AuctionSettlementService settlement;
 
     @BeforeEach
     void setUp() {
         DepositSettlementService deposits =
                 new DepositSettlementServiceImpl(registrations, users, flows, orders);
-        OrderService orderService = new OrderServiceImpl(orders);
+        OrderService orderService =
+                new OrderServiceImpl(orders, paymentSchedules);
         settlement = new AuctionSettlementServiceImpl(
                 redis, items, registrations, deposits, orderService);
     }
