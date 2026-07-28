@@ -59,6 +59,36 @@ export interface BidResult {
   duplicate: boolean
 }
 
+export interface Order {
+  id: number
+  itemId: number
+  buyerId: number
+  sellerId: number
+  finalPrice: number
+  depositAmount: number
+  payableAmount: number
+  status: number
+  payDeadline: string | null
+  protectUntil: string | null
+  paidAt: string | null
+  closedAt: string | null
+  createdAt: string
+  updatedAt: string
+  version: number
+}
+
+export type PaymentSimulationMode = 'SUCCESS' | 'PROCESSING' | 'FAILED'
+
+export interface PaymentResult {
+  orderId: number
+  payNo: string | null
+  orderStatus: number
+  paymentStatus: number | null
+  amount: number
+  payDeadline: string | null
+  protectUntil: string | null
+}
+
 export const AuctionStatusMap: Record<number, { text: string; color: string }> = {
   1: { text: '报名中', color: 'blue' },
   2: { text: '竞拍中', color: 'processing' },

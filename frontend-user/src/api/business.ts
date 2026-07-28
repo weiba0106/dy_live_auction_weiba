@@ -1,4 +1,5 @@
 import api from './index'
+import type { PaymentSimulationMode } from '../types'
 
 export const roomApi = {
   list: () => api.get('/rooms'),
@@ -16,5 +17,12 @@ export const auctionApi = {
 export const userApi = {
   myBids: () => api.get('/user/bids'),
   myOrders: () => api.get('/user/orders'),
-  pay: (orderId: number) => api.post(`/order/${orderId}/pay`),
+  pay: (orderId: number, mode?: PaymentSimulationMode) =>
+    api.post(`/order/${orderId}/pay`, mode ? { mode } : undefined),
+  paymentStatus: (orderId: number) =>
+    api.get(`/order/${orderId}/payment-status`),
+  simulatePaymentResult: (orderId: number, result: PaymentSimulationMode) =>
+    api.post(`/order/${orderId}/payment-simulation-result`, null, {
+      params: { result },
+    }),
 }
