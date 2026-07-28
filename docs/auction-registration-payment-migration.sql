@@ -15,7 +15,9 @@ UPDATE auction_items SET deposit_rate = 0.1000
 WHERE deposit_rate IS NULL OR deposit_rate <> 0.1000;
 SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='auction_items' AND CONSTRAINT_NAME='chk_auction_items_deposit_rate'),'SELECT 1','ALTER TABLE auction_items ADD CONSTRAINT chk_auction_items_deposit_rate CHECK (deposit_rate = 0.1000)'));
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
-SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='bids' AND INDEX_NAME='uk_bids_request_id'),'SELECT 1','CREATE UNIQUE INDEX uk_bids_request_id ON bids(request_id)'));
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='bids' AND INDEX_NAME='uk_bids_item_request_id'),'SELECT 1','CREATE UNIQUE INDEX uk_bids_item_request_id ON bids(item_id,request_id)'));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='bids' AND INDEX_NAME='uk_bids_request_id'),'ALTER TABLE bids DROP INDEX uk_bids_request_id','SELECT 1'));
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='bids' AND INDEX_NAME='idx_bids_item_redis_version'),'SELECT 1','CREATE INDEX idx_bids_item_redis_version ON bids(item_id,redis_version)'));
 PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;

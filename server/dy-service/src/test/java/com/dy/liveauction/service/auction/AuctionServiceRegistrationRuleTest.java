@@ -53,7 +53,7 @@ class AuctionServiceRegistrationRuleTest {
         request.setDurationMinutes(30);
         request.setDelaySeconds(10);
 
-        assertThatCode(() -> service.updateAuction(7L, request)).doesNotThrowAnyException();
+        assertThatCode(() -> service.updateAuction(7L, 3L, request)).doesNotThrowAnyException();
         InOrder inOrder = inOrder(itemMapper, registrationService);
         inOrder.verify(itemMapper).selectByIdForUpdate(7L);
         inOrder.verify(registrationService).count(7L);
@@ -71,11 +71,28 @@ class AuctionServiceRegistrationRuleTest {
         AuctionCreateRequest request = updateRequest();
         request.setStartPrice(new BigDecimal("101.00"));
 
-        assertThatThrownBy(() -> service.updateAuction(7L, request))
+        assertThatThrownBy(() -> service.updateAuction(7L, 3L, request))
                 .isInstanceOf(BizException.class)
                 .extracting(throwable -> ((BizException) throwable).getCode())
                 .isEqualTo(409);
 
+        verify(itemMapper, never()).updateById(any());
+    }
+
+    @Test
+    void updateRejectsNonOwnerAfterLockWithoutRuleOrWriteSideEffects() {
+        AuctionItemMapper itemMapper = mock(AuctionItemMapper.class);
+        AuctionRegistrationService registrationService = mock(AuctionRegistrationService.class);
+        AuctionItem persisted = pendingItem();
+        when(itemMapper.selectByIdForUpdate(7L)).thenReturn(persisted);
+        AuctionServiceImpl service = service(itemMapper, registrationService);
+
+        assertThatThrownBy(() -> service.updateAuction(7L, 99L, updateRequest()))
+                .isInstanceOf(BizException.class)
+                .extracting(throwable -> ((BizException) throwable).getCode())
+                .isEqualTo(403);
+
+        verifyNoInteractions(registrationService);
         verify(itemMapper, never()).updateById(any());
     }
 
@@ -127,6 +144,7 @@ class AuctionServiceRegistrationRuleTest {
         AuctionItem item = new AuctionItem();
         item.setId(7L);
         item.setRoomId(5L);
+        item.setMerchantId(3L);
         item.setStatus(1);
         item.setName("original title");
         item.setStartPrice(new BigDecimal("100.00"));

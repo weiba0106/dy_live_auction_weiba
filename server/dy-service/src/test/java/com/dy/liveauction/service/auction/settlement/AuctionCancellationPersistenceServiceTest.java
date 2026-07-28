@@ -21,6 +21,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AuctionCancellationPersistenceServiceTest {
@@ -38,7 +39,7 @@ class AuctionCancellationPersistenceServiceTest {
         when(items.cancelPendingIfPending(7L, "merchant cancelled")).thenReturn(1);
 
         PendingCancellationResult result =
-                persistence.cancelPendingIfPending(7L, "merchant cancelled");
+                persistence.cancelPendingIfPending(7L, 3L, "merchant cancelled");
 
         assertThat(result).isEqualTo(PendingCancellationResult.CANCELLED);
         InOrder order = inOrder(items, deposits);
@@ -54,7 +55,7 @@ class AuctionCancellationPersistenceServiceTest {
         when(items.cancelPendingIfPending(7L, "merchant cancelled")).thenReturn(0);
 
         assertThatThrownBy(() ->
-                persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+                persistence.cancelPendingIfPending(7L, 3L, "merchant cancelled"))
                 .isInstanceOf(RuntimeException.class);
 
         verify(deposits, never()).releaseAll(any(), any());
@@ -65,7 +66,7 @@ class AuctionCancellationPersistenceServiceTest {
         when(items.selectByIdForUpdate(7L))
                 .thenReturn(item(AuctionStatus.ACTIVE));
 
-        assertThat(persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+        assertThat(persistence.cancelPendingIfPending(7L, 3L, "merchant cancelled"))
                 .isEqualTo(PendingCancellationResult.ACTIVE);
 
         verify(items, never()).cancelPendingIfPending(any(), any());
@@ -82,7 +83,7 @@ class AuctionCancellationPersistenceServiceTest {
 
         assertThatThrownBy(() ->
                 persistence.persistActiveCancellation(
-                        7L, "merchant cancelled", stillSold))
+                        7L, 3L, "merchant cancelled", stillSold))
                 .isInstanceOf(RuntimeException.class);
 
         verify(items, never()).cancelOpenFromSnapshot(
@@ -102,7 +103,7 @@ class AuctionCancellationPersistenceServiceTest {
                 7L, "merchant cancelled", new BigDecimal("900.00"),
                 9L, 5, end, 6L)).thenReturn(1);
 
-        persistence.persistActiveCancellation(7L, "merchant cancelled", cancelled);
+        persistence.persistActiveCancellation(7L, 3L, "merchant cancelled", cancelled);
 
         verify(items).cancelOpenFromSnapshot(
                 7L, "merchant cancelled", new BigDecimal("900.00"),
@@ -119,7 +120,7 @@ class AuctionCancellationPersistenceServiceTest {
                 AuctionStatus.CANCELLED.getCode(), 6L);
 
         assertThatThrownBy(() -> persistence.persistActiveCancellation(
-                7L, "merchant cancelled", cancelled))
+                7L, 3L, "merchant cancelled", cancelled))
                 .isInstanceOf(RuntimeException.class);
 
         verify(deposits, never()).releaseAll(any(), any());
@@ -130,7 +131,7 @@ class AuctionCancellationPersistenceServiceTest {
         AuctionItem cancelled = item(AuctionStatus.CANCELLED);
         when(items.selectByIdForUpdate(7L)).thenReturn(cancelled);
 
-        persistence.persistActiveCancellation(7L, "merchant cancelled",
+        persistence.persistActiveCancellation(7L, 3L, "merchant cancelled",
                 new RedisAuctionSnapshot(new BigDecimal("900.00"), 9L, 5,
                         LocalDateTime.now(), AuctionStatus.CANCELLED.getCode(), 6L));
 
@@ -139,9 +140,39 @@ class AuctionCancellationPersistenceServiceTest {
         verify(deposits, never()).releaseAll(any(), any());
     }
 
+    @Test
+    void nonOwnerPendingCancellationCannotWriteOrReleaseFunds() {
+        when(items.selectByIdForUpdate(7L)).thenReturn(item(AuctionStatus.PENDING));
+
+        assertThatThrownBy(() ->
+                persistence.cancelPendingIfPending(7L, 99L, "not mine"))
+                .isInstanceOf(com.dy.liveauction.common.exception.BizException.class)
+                .extracting(error -> ((com.dy.liveauction.common.exception.BizException) error).getCode())
+                .isEqualTo(403);
+
+        verify(items, never()).cancelPendingIfPending(any(), any());
+        verifyNoInteractions(deposits);
+    }
+
+    @Test
+    void nonOwnerActivePersistenceCannotReleaseFunds() {
+        when(items.selectByIdForUpdate(7L)).thenReturn(item(AuctionStatus.ACTIVE));
+
+        assertThatThrownBy(() -> persistence.persistActiveCancellation(
+                7L, 99L, "not mine",
+                new RedisAuctionSnapshot(new BigDecimal("900.00"), 9L, 5,
+                        LocalDateTime.now(), AuctionStatus.CANCELLED.getCode(), 6L)))
+                .isInstanceOf(com.dy.liveauction.common.exception.BizException.class)
+                .extracting(error -> ((com.dy.liveauction.common.exception.BizException) error).getCode())
+                .isEqualTo(403);
+
+        verify(deposits, never()).releaseAll(any(), any());
+    }
+
     private AuctionItem item(AuctionStatus status) {
         AuctionItem item = new AuctionItem();
         item.setId(7L);
+        item.setMerchantId(3L);
         item.setStatus(status.getCode());
         return item;
     }

@@ -66,71 +66,71 @@ class AuctionCancellationRoutingTest {
         RedisAuctionSnapshot cancelled = new RedisAuctionSnapshot(
                 new BigDecimal("900.00"), 9L, 5, LocalDateTime.now(),
                 AuctionStatus.CANCELLED.getCode(), 6L);
-        when(persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+        when(persistence.cancelPendingIfPending(7L, 3L, "merchant cancelled"))
                 .thenReturn(PendingCancellationResult.ACTIVE);
         when(items.selectById(7L)).thenReturn(active);
         when(redis.cancelIfOpen(7L)).thenReturn(cancelled);
 
-        service.cancelAuction(7L, "merchant cancelled");
+        service.cancelAuction(7L, 3L, "merchant cancelled");
 
         InOrder order = inOrder(persistence, redis);
-        order.verify(persistence).cancelPendingIfPending(7L, "merchant cancelled");
+        order.verify(persistence).cancelPendingIfPending(7L, 3L, "merchant cancelled");
         order.verify(redis).cancelIfOpen(7L);
         order.verify(persistence).persistActiveCancellation(
-                7L, "merchant cancelled", cancelled);
+                7L, 3L, "merchant cancelled", cancelled);
     }
 
     @Test
     void activeCancellationLosingTheRedisRaceDoesNotCancelMysqlOrReleaseFunds() {
-        when(persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+        when(persistence.cancelPendingIfPending(7L, 3L, "merchant cancelled"))
                 .thenReturn(PendingCancellationResult.ACTIVE);
         when(redis.cancelIfOpen(7L)).thenReturn(new RedisAuctionSnapshot(
                 new BigDecimal("900.00"), 9L, 5, LocalDateTime.now(),
                 AuctionStatus.SOLD.getCode(), 6L));
 
-        assertThatThrownBy(() -> service.cancelAuction(7L, "merchant cancelled"))
+        assertThatThrownBy(() -> service.cancelAuction(7L, 3L, "merchant cancelled"))
                 .isInstanceOf(BizException.class);
 
-        verify(persistence, never()).persistActiveCancellation(any(), any(), any());
+        verify(persistence, never()).persistActiveCancellation(any(), any(), any(), any());
     }
 
     @Test
     void pendingCancellationSucceedsWhenBestEffortRedisCleanupIsDown() {
-        when(persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+        when(persistence.cancelPendingIfPending(7L, 3L, "merchant cancelled"))
                 .thenReturn(PendingCancellationResult.CANCELLED);
         when(items.selectById(7L)).thenReturn(item(AuctionStatus.CANCELLED));
         when(redis.cancelIfOpen(7L))
                 .thenThrow(new IllegalStateException("redis unavailable"));
 
-        service.cancelAuction(7L, "merchant cancelled");
+        service.cancelAuction(7L, 3L, "merchant cancelled");
 
-        verify(persistence).cancelPendingIfPending(7L, "merchant cancelled");
+        verify(persistence).cancelPendingIfPending(7L, 3L, "merchant cancelled");
         verify(redis).cancelIfOpen(7L);
-        verify(persistence, never()).persistActiveCancellation(any(), any(), any());
+        verify(persistence, never()).persistActiveCancellation(any(), any(), any(), any());
     }
 
     @Test
     void pendingCancellationRemainsSuccessfulWhenRedisBackedCacheIsDown() {
-        when(persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+        when(persistence.cancelPendingIfPending(7L, 3L, "merchant cancelled"))
                 .thenReturn(PendingCancellationResult.CANCELLED);
         when(items.selectById(7L)).thenReturn(item(AuctionStatus.CANCELLED));
         doThrow(new IllegalStateException("redis cache unavailable"))
                 .when(cache).invalidate(any());
 
-        service.cancelAuction(7L, "merchant cancelled");
+        service.cancelAuction(7L, 3L, "merchant cancelled");
 
-        verify(persistence).cancelPendingIfPending(7L, "merchant cancelled");
+        verify(persistence).cancelPendingIfPending(7L, 3L, "merchant cancelled");
     }
 
     @Test
     void repeatedCancellationReturnsWithoutRedisOrMysqlSideEffects() {
-        when(persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+        when(persistence.cancelPendingIfPending(7L, 3L, "merchant cancelled"))
                 .thenReturn(PendingCancellationResult.TERMINAL);
 
-        service.cancelAuction(7L, "merchant cancelled");
+        service.cancelAuction(7L, 3L, "merchant cancelled");
 
         verify(redis, never()).cancelIfOpen(7L);
-        verify(persistence, never()).persistActiveCancellation(any(), any(), any());
+        verify(persistence, never()).persistActiveCancellation(any(), any(), any(), any());
     }
 
     @Test
@@ -139,29 +139,30 @@ class AuctionCancellationRoutingTest {
         RedisAuctionSnapshot cancelled = new RedisAuctionSnapshot(
                 new BigDecimal("800.00"), null, 0, null,
                 AuctionStatus.CANCELLED.getCode(), 0L);
-        when(persistence.cancelPendingIfPending(7L, "merchant cancelled"))
+        when(persistence.cancelPendingIfPending(7L, 3L, "merchant cancelled"))
                 .thenReturn(PendingCancellationResult.ACTIVE);
         when(items.selectById(7L)).thenReturn(active);
         when(redis.cancelIfOpen(7L)).thenReturn(cancelled);
         doThrow(new IllegalStateException("mysql unavailable"))
                 .doNothing()
                 .when(persistence).persistActiveCancellation(
-                        7L, "merchant cancelled", cancelled);
+                        7L, 3L, "merchant cancelled", cancelled);
 
         assertThatThrownBy(() ->
-                service.cancelAuction(7L, "merchant cancelled"))
+                service.cancelAuction(7L, 3L, "merchant cancelled"))
                 .isInstanceOf(IllegalStateException.class);
-        service.cancelAuction(7L, "merchant cancelled");
+        service.cancelAuction(7L, 3L, "merchant cancelled");
 
         verify(redis, times(2)).cancelIfOpen(7L);
         verify(persistence, times(2)).persistActiveCancellation(
-                7L, "merchant cancelled", cancelled);
+                7L, 3L, "merchant cancelled", cancelled);
     }
 
     private AuctionItem item(AuctionStatus status) {
         AuctionItem item = new AuctionItem();
         item.setId(7L);
         item.setRoomId(5L);
+        item.setMerchantId(3L);
         item.setStatus(status.getCode());
         return item;
     }

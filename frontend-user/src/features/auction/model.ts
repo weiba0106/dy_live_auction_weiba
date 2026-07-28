@@ -20,6 +20,9 @@ export const calculateDeposit = (startPrice: number, depositRate: number) =>
 export const shouldApplyRedisVersion = (currentVersion: number, incomingVersion: number) =>
   incomingVersion >= currentVersion
 
+export const stompConnectHeaders = (token: string | null): Record<string, string> =>
+  token ? { Authorization: `Bearer ${token}` } : {}
+
 export function mergeCommonAuctionSnapshot(
   current: AuctionItem,
   incoming: AuctionItem,

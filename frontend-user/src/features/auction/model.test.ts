@@ -7,6 +7,7 @@ import {
   mergeCommonAuctionSnapshot,
   mergePersonalAuctionDetail,
   shouldApplyRedisVersion,
+  stompConnectHeaders,
 } from './model'
 import type { AuctionItem } from '../../types'
 
@@ -176,5 +177,14 @@ describe('bid request identity', () => {
     tracker.settle()
 
     expect(tracker.current()).toBe('request-2')
+  })
+})
+
+describe('STOMP authentication headers', () => {
+  it('sends a bearer token only in native CONNECT headers', () => {
+    expect(stompConnectHeaders('signed-token')).toEqual({
+      Authorization: 'Bearer signed-token',
+    })
+    expect(stompConnectHeaders(null)).toEqual({})
   })
 })

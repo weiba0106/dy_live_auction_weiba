@@ -14,10 +14,12 @@ public interface BidMapper extends BaseMapper<Bid> {
             SELECT EXISTS(
                 SELECT 1
                 FROM bids
-                WHERE request_id = #{requestId}
+                WHERE item_id = #{itemId}
+                  AND request_id = #{requestId}
             )
             """)
-    boolean existsByRequestId(@Param("requestId") String requestId);
+    boolean existsByItemAndRequestId(
+            @Param("itemId") Long itemId, @Param("requestId") String requestId);
 
     @Update("""
             UPDATE bids
@@ -30,7 +32,9 @@ public interface BidMapper extends BaseMapper<Bid> {
     @Update("""
             UPDATE bids
             SET is_valid = 1
-            WHERE request_id = #{requestId}
+            WHERE item_id = #{itemId}
+              AND request_id = #{requestId}
             """)
-    int markValidByRequestId(@Param("requestId") String requestId);
+    int markValidByItemAndRequestId(
+            @Param("itemId") Long itemId, @Param("requestId") String requestId);
 }

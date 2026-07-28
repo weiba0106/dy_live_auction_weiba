@@ -26,11 +26,12 @@ public class AuctionCancellationPersistenceService {
 
     @Transactional
     public PendingCancellationResult cancelPendingIfPending(
-            Long itemId, String reason) {
+            Long itemId, Long merchantId, String reason) {
         AuctionItem item = auctionItemMapper.selectByIdForUpdate(itemId);
         if (item == null) {
             throw new BizException(ErrorCode.AUCTION_NOT_FOUND);
         }
+        requireOwner(item, merchantId);
         if (item.getStatus() != null && item.getStatus() == AuctionStatus.PENDING.getCode()) {
             int updated = auctionItemMapper.cancelPendingIfPending(itemId, reason);
             if (updated != 1) {
@@ -50,11 +51,13 @@ public class AuctionCancellationPersistenceService {
 
     @Transactional
     public void persistActiveCancellation(
-            Long itemId, String reason, RedisAuctionSnapshot redisSnapshot) {
+            Long itemId, Long merchantId, String reason,
+            RedisAuctionSnapshot redisSnapshot) {
         AuctionItem item = auctionItemMapper.selectByIdForUpdate(itemId);
         if (item == null) {
             throw new BizException(ErrorCode.AUCTION_NOT_FOUND);
         }
+        requireOwner(item, merchantId);
         if (item.getStatus() != null
                 && item.getStatus() == AuctionStatus.CANCELLED.getCode()) {
             return;
@@ -90,5 +93,11 @@ public class AuctionCancellationPersistenceService {
         return status != null && (status == AuctionStatus.ENDED.getCode()
                 || status == AuctionStatus.SOLD.getCode()
                 || status == AuctionStatus.CANCELLED.getCode());
+    }
+
+    private void requireOwner(AuctionItem item, Long merchantId) {
+        if (merchantId == null || !merchantId.equals(item.getMerchantId())) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
     }
 }

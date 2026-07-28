@@ -15,12 +15,15 @@ public interface AuctionService {
     AuctionItem createAuction(Long merchantId, AuctionCreateRequest req);
 
     /** 修改未开始的竞拍规则 */
-    void updateAuction(Long itemId, AuctionCreateRequest req);
+    void updateAuction(Long itemId, Long merchantId, AuctionCreateRequest req);
 
     /** 查看竞拍详情 */
     AuctionDetailVO getDetail(Long itemId);
 
     AuctionDetailVO getDetail(Long itemId, Long userId);
+
+    /** Merchant-only detail guarded by item ownership. */
+    AuctionDetailVO getMerchantDetail(Long itemId, Long merchantId);
 
     /** 某直播间下竞拍中的商品列表 */
     List<AuctionDetailVO> listByRoom(Long roomId);
@@ -29,7 +32,7 @@ public interface AuctionService {
     IPage<AuctionDetailVO> pageMyAuctions(Long merchantId, int page, int size);
 
     /** 开始竞拍 */
-    void startAuction(Long itemId);
+    void startAuction(Long itemId, Long merchantId);
 
     /** 用户出价 */
     BidResultVO placeBid(Long itemId, Long userId, BigDecimal amount, String requestId);
@@ -38,5 +41,5 @@ public interface AuctionService {
     void endAuction(Long itemId);
 
     /** 取消竞拍 */
-    void cancelAuction(Long itemId, String reason);
+    void cancelAuction(Long itemId, Long merchantId, String reason);
 }

@@ -38,11 +38,11 @@ class BidPersistenceServiceTest {
     void acceptedEventPersistsEveryBidFieldAndAdvancesANewerActiveSnapshot() {
         AuctionItem item = item(2, 2L, 8L, null);
         when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item);
-        when(bidMapper.existsByRequestId("req-1")).thenReturn(false);
+        when(bidMapper.existsByItemAndRequestId(7L, "req-1")).thenReturn(false);
         when(itemMapper.updateSnapshotIfNewer(
                 eq(7L), eq(3L), eq(new BigDecimal("850.25")), eq(9L), eq(4),
                 eq(LocalDateTime.of(2026, 7, 26, 20, 0)))).thenReturn(1);
-        when(bidMapper.markValidByRequestId("req-1")).thenReturn(1);
+        when(bidMapper.markValidByItemAndRequestId(7L, "req-1")).thenReturn(1);
 
         service.persist(event("req-1", 3L, 9L));
 
@@ -57,20 +57,20 @@ class BidPersistenceServiceTest {
         assertThat(bid.getItemId()).isEqualTo(7L);
         assertThat(bid.getIsValid()).isZero();
         verify(bidMapper).invalidateActiveBids(7L);
-        verify(bidMapper).markValidByRequestId("req-1");
+        verify(bidMapper).markValidByItemAndRequestId(7L, "req-1");
     }
 
     @Test
     void olderOutOfOrderEventIsStoredAsInvalidAndCannotRegressTheSnapshot() {
         when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item(2, 3L, 9L, null));
-        when(bidMapper.existsByRequestId("req-old")).thenReturn(false);
+        when(bidMapper.existsByItemAndRequestId(7L, "req-old")).thenReturn(false);
 
         service.persist(event("req-old", 2L, 9L));
 
         verify(itemMapper, never()).updateSnapshotIfNewer(
                 any(), any(), any(), any(), any(), any());
         verify(bidMapper, never()).invalidateActiveBids(any());
-        verify(bidMapper, never()).markValidByRequestId(any());
+        verify(bidMapper, never()).markValidByItemAndRequestId(any(), any());
         ArgumentCaptor<Bid> bidCaptor = ArgumentCaptor.forClass(Bid.class);
         verify(bidMapper).insert(bidCaptor.capture());
         assertThat(bidCaptor.getValue().getIsValid()).isZero();
@@ -80,13 +80,13 @@ class BidPersistenceServiceTest {
     void duplicateRequestLocksTheItemButDoesNotWriteTheBidOrSnapshotAgain() {
         AuctionItem item = item(2, 3L, 9L, null);
         when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item);
-        when(bidMapper.existsByRequestId("req-1")).thenReturn(true);
+        when(bidMapper.existsByItemAndRequestId(7L, "req-1")).thenReturn(true);
 
         service.persist(event("req-1", 3L, 9L));
 
         var order = inOrder(itemMapper, bidMapper);
         order.verify(itemMapper).selectByIdForUpdate(7L);
-        order.verify(bidMapper).existsByRequestId("req-1");
+        order.verify(bidMapper).existsByItemAndRequestId(7L, "req-1");
         verify(bidMapper, never()).insert(any());
         verify(itemMapper, never()).updateSnapshotIfNewer(
                 any(), any(), any(), any(), any(), any());
@@ -95,7 +95,7 @@ class BidPersistenceServiceTest {
     @Test
     void concurrentDuplicateKeyIsTreatedAsTheSameIdempotentDelivery() {
         when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item(2, 2L, 8L, null));
-        when(bidMapper.existsByRequestId("req-1")).thenReturn(false);
+        when(bidMapper.existsByItemAndRequestId(7L, "req-1")).thenReturn(false);
         when(bidMapper.insert(any())).thenThrow(new DuplicateKeyException("uk_bids_request_id"));
 
         assertThatCode(() -> service.persist(event("req-1", 3L, 9L)))
@@ -103,47 +103,66 @@ class BidPersistenceServiceTest {
 
         verify(itemMapper, never()).updateSnapshotIfNewer(
                 any(), any(), any(), any(), any(), any());
-        verify(bidMapper, never()).markValidByRequestId(any());
+        verify(bidMapper, never()).markValidByItemAndRequestId(any(), any());
     }
 
     @Test
     void matchingFinalVersionAndWinnerMarksTheLateWinningBidWithoutChangingTerminalSnapshot() {
         when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item(4, 3L, 8L, 9L));
-        when(bidMapper.existsByRequestId("req-final")).thenReturn(false);
-        when(bidMapper.markValidByRequestId("req-final")).thenReturn(1);
+        when(bidMapper.existsByItemAndRequestId(7L, "req-final")).thenReturn(false);
+        when(bidMapper.markValidByItemAndRequestId(7L, "req-final")).thenReturn(1);
 
         service.persist(event("req-final", 3L, 9L));
 
         verify(itemMapper, never()).updateSnapshotIfNewer(
                 any(), any(), any(), any(), any(), any());
         verify(bidMapper).invalidateActiveBids(7L);
-        verify(bidMapper).markValidByRequestId("req-final");
+        verify(bidMapper).markValidByItemAndRequestId(7L, "req-final");
     }
 
     @Test
     void terminalBidderFromTheOldOpenSnapshotCannotInvalidateTheSettledWinner() {
         when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item(4, 3L, 8L, 9L));
-        when(bidMapper.existsByRequestId("req-loser")).thenReturn(false);
+        when(bidMapper.existsByItemAndRequestId(7L, "req-loser")).thenReturn(false);
 
         service.persist(event("req-loser", 3L, 8L));
 
         verify(itemMapper, never()).updateSnapshotIfNewer(
                 any(), any(), any(), any(), any(), any());
         verify(bidMapper, never()).invalidateActiveBids(any());
-        verify(bidMapper, never()).markValidByRequestId(any());
+        verify(bidMapper, never()).markValidByItemAndRequestId(any(), any());
     }
 
     @Test
     void failureToMarkTheMatchingBidValidFailsTheTransaction() {
         when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item(2, 2L, 8L, null));
-        when(bidMapper.existsByRequestId("req-1")).thenReturn(false);
+        when(bidMapper.existsByItemAndRequestId(7L, "req-1")).thenReturn(false);
         when(itemMapper.updateSnapshotIfNewer(
                 eq(7L), eq(3L), any(), eq(9L), eq(4), any())).thenReturn(1);
-        when(bidMapper.markValidByRequestId("req-1")).thenReturn(0);
+        when(bidMapper.markValidByItemAndRequestId(7L, "req-1")).thenReturn(0);
 
         assertThatThrownBy(() -> service.persist(event("req-1", 3L, 9L)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("req-1");
+    }
+
+    @Test
+    void sameRequestIdOnDifferentItemsPersistsBothAcceptedBids() {
+        AuctionItem item7 = item(2, 3L, 9L, null);
+        AuctionItem item8 = item(2, 3L, 9L, null);
+        item8.setId(8L);
+        when(itemMapper.selectByIdForUpdate(7L)).thenReturn(item7);
+        when(itemMapper.selectByIdForUpdate(8L)).thenReturn(item8);
+        when(bidMapper.existsByItemAndRequestId(7L, "same-request")).thenReturn(false);
+        when(bidMapper.existsByItemAndRequestId(8L, "same-request")).thenReturn(false);
+
+        service.persist(eventForItem(7L, "same-request", 2L, 8L));
+        service.persist(eventForItem(8L, "same-request", 2L, 8L));
+
+        ArgumentCaptor<Bid> bids = ArgumentCaptor.forClass(Bid.class);
+        verify(bidMapper, org.mockito.Mockito.times(2)).insert(bids.capture());
+        assertThat(bids.getAllValues()).extracting(Bid::getItemId)
+                .containsExactly(7L, 8L);
     }
 
     private AuctionItem item(int status, Long version, Long currentBidderId, Long winnerId) {
@@ -157,9 +176,14 @@ class BidPersistenceServiceTest {
     }
 
     private BidAcceptedEvent event(String requestId, long version, long userId) {
+        return eventForItem(7L, requestId, version, userId);
+    }
+
+    private BidAcceptedEvent eventForItem(
+            long itemId, String requestId, long version, long userId) {
         return new BidAcceptedEvent(
                 requestId,
-                7L,
+                itemId,
                 5L,
                 "Camera",
                 userId,

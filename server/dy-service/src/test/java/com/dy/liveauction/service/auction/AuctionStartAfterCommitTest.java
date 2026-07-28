@@ -64,11 +64,12 @@ class AuctionStartAfterCommitTest {
     void delayedStartCallbackSkipsRedisInitializationWhenMysqlIsAlreadyCancelled() {
         AuctionItem pending = item(AuctionStatus.PENDING);
         AuctionItem cancelled = item(AuctionStatus.CANCELLED);
-        when(items.selectById(7L)).thenReturn(pending, cancelled);
+        when(items.selectByIdForUpdate(7L)).thenReturn(pending);
+        when(items.selectById(7L)).thenReturn(cancelled);
         when(items.startIfPending(anyLong(), any(), any(), any())).thenReturn(1);
         TransactionSynchronizationManager.initSynchronization();
 
-        service.startAuction(7L);
+        service.startAuction(7L, 3L);
         runAfterCommitCallbacks();
 
         verify(registrations, never()).listFrozenUserIds(anyLong());
@@ -79,16 +80,31 @@ class AuctionStartAfterCommitTest {
     void delayedStartCallbackLoadsRegistrantsAndInitializesWhenMysqlRemainsActive() {
         AuctionItem pending = item(AuctionStatus.PENDING);
         AuctionItem active = item(AuctionStatus.ACTIVE);
-        when(items.selectById(7L)).thenReturn(pending, active);
+        when(items.selectByIdForUpdate(7L)).thenReturn(pending);
+        when(items.selectById(7L)).thenReturn(active);
         when(items.startIfPending(anyLong(), any(), any(), any())).thenReturn(1);
         when(registrations.listFrozenUserIds(7L)).thenReturn(List.of(9L, 10L));
         TransactionSynchronizationManager.initSynchronization();
 
-        service.startAuction(7L);
+        service.startAuction(7L, 3L);
 
         verify(registrations, never()).listFrozenUserIds(anyLong());
         runAfterCommitCallbacks();
         verify(redis).initializeAuction(active, List.of(9L, 10L));
+    }
+
+    @Test
+    void nonOwnerCannotStartOrScheduleRedisInitialization() {
+        when(items.selectByIdForUpdate(7L)).thenReturn(item(AuctionStatus.PENDING));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                        () -> service.startAuction(7L, 99L))
+                .isInstanceOf(com.dy.liveauction.common.exception.BizException.class)
+                .extracting(error -> ((com.dy.liveauction.common.exception.BizException) error).getCode())
+                .isEqualTo(403);
+
+        verify(items, never()).startIfPending(anyLong(), any(), any(), any());
+        verify(redis, never()).initializeAuction(any(), any());
     }
 
     @Test
@@ -123,6 +139,7 @@ class AuctionStartAfterCommitTest {
         AuctionItem item = new AuctionItem();
         item.setId(7L);
         item.setRoomId(5L);
+        item.setMerchantId(3L);
         item.setName("Camera");
         item.setStatus(status.getCode());
         item.setDurationMinutes(5);

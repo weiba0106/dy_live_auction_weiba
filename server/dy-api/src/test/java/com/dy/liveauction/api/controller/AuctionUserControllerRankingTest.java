@@ -3,11 +3,13 @@ package com.dy.liveauction.api.controller;
 import com.dy.liveauction.common.result.Result;
 import com.dy.liveauction.dao.mapper.BidMapper;
 import com.dy.liveauction.service.auction.AuctionService;
+import com.dy.liveauction.service.auction.dto.AuctionDetailVO;
 import com.dy.liveauction.service.order.OrderService;
 import com.dy.liveauction.service.payment.PaymentService;
 import com.dy.liveauction.service.payment.dto.PaymentResultVO;
 import com.dy.liveauction.service.registration.AuctionRegistrationService;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
@@ -27,6 +29,28 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class AuctionUserControllerRankingTest {
+
+    @Test
+    void optionalAuthenticatedDetailDelegatesToPersonalAuctionView() {
+        AuctionService auctions = mock(AuctionService.class);
+        AuctionDetailVO personal = new AuctionDetailVO();
+        personal.setRegistered(true);
+        when(auctions.getDetail(7L, 9L)).thenReturn(personal);
+        AuctionUserController controller = new AuctionUserController(
+                auctions,
+                mock(BidMapper.class),
+                mock(OrderService.class),
+                mock(PaymentService.class),
+                mock(AuctionRegistrationService.class),
+                mock(RedissonClient.class));
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setAttribute("userId", 9L);
+
+        Result<AuctionDetailVO> result = controller.detail(7L, request);
+
+        assertThat(result.getData().getRegistered()).isTrue();
+        verify(auctions).getDetail(7L, 9L);
+    }
 
     @Test
     void authenticatedPaymentRouteDelegatesOnlyToProtectedPaymentService() throws Exception {

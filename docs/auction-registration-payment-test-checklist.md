@@ -24,7 +24,7 @@
 执行后检查：
 
 - `auction_items.deposit_rate=0.1000`、`redis_version`。
-- `bids.request_id` 唯一且非空、`redis_version`。
+- `bids.(item_id, request_id)` 复合唯一且 `request_id` 非空、`redis_version`。
 - `users.frozen_balance`。
 - `orders.deposit_amount`、`payable_amount`、`pay_deadline`、`protect_until`、`version`，且 `item_id` 唯一。
 - `auction_registrations`、`fund_flows`、`payment_records` 表及唯一键。

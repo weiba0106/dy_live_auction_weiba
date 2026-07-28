@@ -111,8 +111,8 @@ public class AuctionServiceImpl implements AuctionService {
 
     @Override
     @Transactional
-    public void updateAuction(Long itemId, AuctionCreateRequest req) {
-        AuctionItem item = requirePendingForUpdate(itemId);
+    public void updateAuction(Long itemId, Long merchantId, AuctionCreateRequest req) {
+        AuctionItem item = requirePendingForUpdate(itemId, merchantId);
         BigDecimal startPrice = req.getStartPrice() != null ? req.getStartPrice() : item.getStartPrice();
         BigDecimal incrementAmount = req.getIncrementAmount() != null ? req.getIncrementAmount() : item.getIncrementAmount();
         BigDecimal maxPrice = req.getMaxPrice() != null ? req.getMaxPrice() : item.getMaxPrice();
@@ -144,6 +144,13 @@ public class AuctionServiceImpl implements AuctionService {
     }
 
     @Override
+    public AuctionDetailVO getMerchantDetail(Long itemId, Long merchantId) {
+        AuctionItem item = mustGet(itemId);
+        requireOwner(item, merchantId);
+        return overlayLiveState(toDetail(item));
+    }
+
+    @Override
     public List<AuctionDetailVO> listByRoom(Long roomId) {
         List<AuctionDetailVO> details = cacheService.getOrLoad("cache:room:" + roomId + ":auctions",
                 (Class<List<AuctionDetailVO>>) (Class<?>) List.class,
@@ -167,8 +174,9 @@ public class AuctionServiceImpl implements AuctionService {
 
     @Override
     @Transactional
-    public void startAuction(Long itemId) {
-        AuctionItem item = mustGet(itemId);
+    public void startAuction(Long itemId, Long merchantId) {
+        AuctionItem item = mustGetForUpdate(itemId);
+        requireOwner(item, merchantId);
         int oldStatus = item.getStatus();
         stateMachine.start(item);
         int updated = auctionItemMapper.startIfPending(
@@ -198,9 +206,10 @@ public class AuctionServiceImpl implements AuctionService {
     }
 
     @Override
-    public void cancelAuction(Long itemId, String reason) {
+    public void cancelAuction(Long itemId, Long merchantId, String reason) {
         PendingCancellationResult pendingResult =
-                cancellationPersistenceService.cancelPendingIfPending(itemId, reason);
+                cancellationPersistenceService.cancelPendingIfPending(
+                        itemId, merchantId, reason);
         if (pendingResult == PendingCancellationResult.TERMINAL) {
             return;
         }
@@ -218,7 +227,7 @@ public class AuctionServiceImpl implements AuctionService {
             throw new BizException(409, "Live auction could not be cancelled");
         }
         cancellationPersistenceService.persistActiveCancellation(
-                itemId, reason, cancelled);
+                itemId, merchantId, reason, cancelled);
         publishCancellationSafely(
                 itemId, reason, AuctionStatus.ACTIVE.getCode());
     }
@@ -435,13 +444,25 @@ public class AuctionServiceImpl implements AuctionService {
         return persisted.compareTo(requested) != 0;
     }
 
-    private AuctionItem requirePendingForUpdate(Long itemId) {
-        AuctionItem item = auctionItemMapper.selectByIdForUpdate(itemId);
-        if (item == null) throw new BizException(ErrorCode.AUCTION_NOT_FOUND);
+    private AuctionItem requirePendingForUpdate(Long itemId, Long merchantId) {
+        AuctionItem item = mustGetForUpdate(itemId);
+        requireOwner(item, merchantId);
         if (item.getStatus() == null || item.getStatus() != 1) {
             throw new BizException(400, "只有待开始的竞拍可以修改规则");
         }
         return item;
+    }
+
+    private AuctionItem mustGetForUpdate(Long itemId) {
+        AuctionItem item = auctionItemMapper.selectByIdForUpdate(itemId);
+        if (item == null) throw new BizException(ErrorCode.AUCTION_NOT_FOUND);
+        return item;
+    }
+
+    private void requireOwner(AuctionItem item, Long merchantId) {
+        if (merchantId == null || !Objects.equals(item.getMerchantId(), merchantId)) {
+            throw new BizException(ErrorCode.FORBIDDEN);
+        }
     }
 
     private AuctionItem mustGet(Long itemId) {

@@ -27,6 +27,7 @@ import {
   mergeCommonAuctionSnapshot,
   mergePersonalAuctionDetail,
   shouldApplyRedisVersion,
+  stompConnectHeaders,
 } from '../../features/auction/model'
 import { useAuthStore } from '../../stores/auth'
 import { AuctionStatusMap } from '../../types'
@@ -111,7 +112,7 @@ function countdown(endTime: string | null) {
 export default function RoomDetailPage() {
   const { roomId } = useParams()
   const room = useLocation().state as LiveRoom | null
-  const { isLoggedIn, nickname } = useAuthStore()
+  const { isLoggedIn, nickname, token } = useAuthStore()
   const [items, setItems] = useState<AuctionItem[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -225,14 +226,14 @@ export default function RoomDetailPage() {
   }, [])
 
   useEffect(() => {
-    if (!roomId || !isLoggedIn() || !window.SockJS || !window.Stomp) return
+    if (!roomId || !window.SockJS || !window.Stomp) return
     let disposed = false
     let reconnectTimer: number | undefined
 
     const connect = () => {
       if (disposed || !window.SockJS || !window.Stomp) return
       const client = window.Stomp.over(new window.SockJS('/ws'))
-      client.connect({}, () => {
+      client.connect(stompConnectHeaders(token), () => {
         client.subscribe(`/topic/auction/${roomId}`, (frame) => {
           const data = JSON.parse(frame.body) as AuctionWsMessage
           if (data.type === 'BID' && data.itemId && data.price !== undefined) {
@@ -322,7 +323,7 @@ export default function RoomDetailPage() {
         // Connection may already be closed.
       }
     }
-  }, [isLoggedIn, loadItems, refreshRanking, roomId, triggerFlash])
+  }, [loadItems, refreshRanking, roomId, token, triggerFlash])
 
   const handleRegister = async (item: AuctionItem) => {
     if (!isLoggedIn()) {

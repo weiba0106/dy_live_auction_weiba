@@ -293,7 +293,7 @@ ALTER TABLE bids
     ADD COLUMN redis_version BIGINT NOT NULL DEFAULT 0;
 UPDATE bids SET request_id = CONCAT('legacy-', id) WHERE request_id IS NULL;
 ALTER TABLE bids MODIFY request_id VARCHAR(64) NOT NULL;
-CREATE UNIQUE INDEX uk_bids_request_id ON bids(request_id);
+CREATE UNIQUE INDEX uk_bids_item_request_id ON bids(item_id, request_id);
 
 ALTER TABLE orders
     ADD COLUMN deposit_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,

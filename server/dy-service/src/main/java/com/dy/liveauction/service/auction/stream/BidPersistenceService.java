@@ -30,7 +30,7 @@ public class BidPersistenceService {
         if (item == null) {
             throw new BizException(ErrorCode.AUCTION_NOT_FOUND);
         }
-        if (bidMapper.existsByRequestId(event.requestId())) {
+        if (bidMapper.existsByItemAndRequestId(event.itemId(), event.requestId())) {
             return;
         }
 
@@ -66,7 +66,8 @@ public class BidPersistenceService {
                 : Objects.equals(event.userId(), item.getWinnerId());
         if (matchingVersion && matchingBidder) {
             bidMapper.invalidateActiveBids(event.itemId());
-            int marked = bidMapper.markValidByRequestId(event.requestId());
+            int marked = bidMapper.markValidByItemAndRequestId(
+                    event.itemId(), event.requestId());
             if (marked != 1) {
                 throw new IllegalStateException(
                         "Failed to mark accepted bid valid: " + event.requestId());

@@ -33,8 +33,9 @@ public class AuctionAdminController {
 
     /** 修改未开始的竞拍规则 */
     @PutMapping("/auction/{id}")
-    public Result<Void> update(@PathVariable Long id, @RequestBody AuctionCreateRequest req) {
-        auctionService.updateAuction(id, req);
+    public Result<Void> update(@PathVariable Long id, @RequestBody AuctionCreateRequest req,
+                               HttpServletRequest request) {
+        auctionService.updateAuction(id, merchantId(request), req);
         return Result.ok();
     }
 
@@ -50,21 +51,22 @@ public class AuctionAdminController {
 
     /** 竞拍详情 */
     @GetMapping("/auction/{id}")
-    public Result<AuctionDetailVO> detail(@PathVariable Long id) {
-        return Result.ok(auctionService.getDetail(id));
+    public Result<AuctionDetailVO> detail(@PathVariable Long id, HttpServletRequest request) {
+        return Result.ok(auctionService.getMerchantDetail(id, merchantId(request)));
     }
 
     /** 开始竞拍 */
     @PostMapping("/auction/{id}/start")
-    public Result<Void> start(@PathVariable Long id) {
-        auctionService.startAuction(id);
+    public Result<Void> start(@PathVariable Long id, HttpServletRequest request) {
+        auctionService.startAuction(id, merchantId(request));
         return Result.ok();
     }
 
     /** 取消竞拍 */
     @PostMapping("/auction/{id}/cancel")
-    public Result<Void> cancel(@PathVariable Long id, @RequestParam String reason) {
-        auctionService.cancelAuction(id, reason);
+    public Result<Void> cancel(@PathVariable Long id, @RequestParam String reason,
+                               HttpServletRequest request) {
+        auctionService.cancelAuction(id, merchantId(request), reason);
         return Result.ok();
     }
 
@@ -76,5 +78,9 @@ public class AuctionAdminController {
                 new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Order>()
                         .eq(Order::getSellerId, merchantId)
                         .orderByDesc(Order::getId)));
+    }
+
+    private Long merchantId(HttpServletRequest request) {
+        return (Long) request.getAttribute("userId");
     }
 }

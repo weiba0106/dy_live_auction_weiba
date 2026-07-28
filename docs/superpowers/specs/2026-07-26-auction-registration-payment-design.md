@@ -237,7 +237,7 @@ REFUND:{payNo}
 
 约束：
 
-- `UNIQUE (request_id)`
+- `UNIQUE (item_id, request_id)`
 - `INDEX (item_id, redis_version)`
 
 Stream 重复投递时命中唯一键并视为已经处理。
@@ -463,7 +463,7 @@ Lua 成功后 API 立即响应并广播 WebSocket，不等待 MySQL。
 
 消费者读取 `BID_ACCEPTED`：
 
-1. 按 `request_id` 检查是否已处理。
+1. 按 `(item_id, request_id)` 检查该竞品事件是否已处理。
 2. 插入出价历史。
 3. 仅当事件版本高于竞品持久化版本时更新竞品快照。
 4. 在同一数据库事务提交。

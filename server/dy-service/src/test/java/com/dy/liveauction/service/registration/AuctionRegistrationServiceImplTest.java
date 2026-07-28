@@ -86,6 +86,23 @@ class AuctionRegistrationServiceImplTest {
     }
 
     @Test
+    void retryAfterAuctionStartsReturnsExistingRegistrationWithoutFreezingAgain() {
+        AuctionItem active = pendingItem("800.00");
+        active.setStatus(2);
+        AuctionRegistration existing = frozenRegistration("80.00");
+        when(itemMapper.selectByIdForUpdate(7L)).thenReturn(active);
+        when(registrationMapper.selectByItemAndUser(7L, 9L)).thenReturn(existing);
+
+        RegistrationVO result = service.register(7L, 9L);
+
+        assertThat(result.getRegistrationNo()).isEqualTo("REG:7:9");
+        assertThat(result.getStatus()).isEqualTo(RegistrationStatus.FROZEN.getCode());
+        verify(userMapper, never()).freezeDeposit(anyLong(), any());
+        verify(registrationMapper, never()).insert(any());
+        verify(fundFlowMapper, never()).insert(any());
+    }
+
+    @Test
     void registerRejectsInsufficientBalanceWithoutCreatingRegistration() {
         when(itemMapper.selectByIdForUpdate(7L)).thenReturn(pendingItem("800.00"));
         when(userMapper.freezeDeposit(9L, new BigDecimal("80.00"))).thenReturn(0);

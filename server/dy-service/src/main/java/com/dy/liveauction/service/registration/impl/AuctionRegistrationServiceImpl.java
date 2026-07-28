@@ -43,9 +43,10 @@ public class AuctionRegistrationServiceImpl implements AuctionRegistrationServic
     @Override
     @Transactional
     public RegistrationVO register(Long itemId, Long userId) {
-        AuctionItem item = requirePendingForUpdate(itemId);
+        AuctionItem item = lockItem(itemId);
         AuctionRegistration existing = registrationMapper.selectByItemAndUser(itemId, userId);
         if (existing != null) return RegistrationVO.from(existing);
+        requirePending(item);
 
         BigDecimal deposit = calculator.calculate(item.getStartPrice(), item.getDepositRate());
         if (userMapper.freezeDeposit(userId, deposit) != 1) throw new BizException(ErrorCode.BALANCE_INSUFFICIENT);
@@ -84,13 +85,16 @@ public class AuctionRegistrationServiceImpl implements AuctionRegistrationServic
         return registrationMapper.sumFrozenByItem(itemId);
     }
 
-    private AuctionItem requirePendingForUpdate(Long itemId) {
+    private AuctionItem lockItem(Long itemId) {
         AuctionItem item = itemMapper.selectByIdForUpdate(itemId);
         if (item == null) throw new BizException(ErrorCode.AUCTION_NOT_FOUND);
+        return item;
+    }
+
+    private void requirePending(AuctionItem item) {
         if (item.getStatus() == null || item.getStatus() != 1) {
             throw new BizException(400, "报名已截止");
         }
-        return item;
     }
 
     private AuctionRegistration newRegistration(AuctionItem item, Long userId, BigDecimal deposit) {

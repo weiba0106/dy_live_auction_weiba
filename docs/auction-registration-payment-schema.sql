@@ -4,7 +4,7 @@ ALTER TABLE auction_items ADD COLUMN deposit_rate DECIMAL(5,4) NOT NULL DEFAULT 
     ADD CONSTRAINT chk_auction_items_deposit_rate CHECK (deposit_rate = 0.1000);
 ALTER TABLE bids ADD COLUMN request_id VARCHAR(64) NOT NULL,
     ADD COLUMN redis_version BIGINT NOT NULL DEFAULT 0,
-    ADD UNIQUE KEY uk_bids_request_id (request_id),
+    ADD UNIQUE KEY uk_bids_item_request_id (item_id, request_id),
     ADD INDEX idx_bids_item_redis_version (item_id, redis_version);
 ALTER TABLE orders ADD COLUMN deposit_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
     ADD COLUMN payable_amount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
