@@ -5,8 +5,11 @@ import com.dy.liveauction.dao.entity.AuctionItem;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.redisson.api.PendingResult;
+import org.redisson.api.RMap;
 import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RScript;
+import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
 
@@ -72,6 +75,90 @@ class RedisBidAdjudicatorTest {
 
         assertThat(adjudicator.initializeAuction(activeItem(), List.of(9L)))
                 .isTrue();
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void recoveryInitializationReturnsFalseWhenAnyStateAppearsDuringTheCheckRace() {
+        doReturn("SKIPPED_EXISTING")
+                .when(script).eval(
+                        eq(RScript.Mode.READ_WRITE),
+                        anyString(),
+                        eq(RScript.ReturnType.STATUS),
+                        anyList(),
+                        eq("7"), eq("5"), eq("Camera"), eq("2"),
+                        eq("80000"), eq("80000"), eq(""), eq("0"),
+                        eq("5000"), eq("-1"), anyString(), eq("10"),
+                        eq("0"), eq("1"), eq("9"), eq("RECOVER_MISSING"));
+
+        assertThat(adjudicator.initializeAuctionIfMissing(
+                activeItem(), List.of(9L))).isFalse();
+    }
+
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void recoveryLuaChecksRawKeyExistenceBeforeReadingOrMutatingState() {
+        doReturn("SKIPPED_EXISTING")
+                .when(script).eval(
+                        eq(RScript.Mode.READ_WRITE),
+                        anyString(),
+                        eq(RScript.ReturnType.STATUS),
+                        anyList(),
+                        eq("7"), eq("5"), eq("Camera"), eq("2"),
+                        eq("80000"), eq("80000"), eq(""), eq("0"),
+                        eq("5000"), eq("-1"), anyString(), eq("10"),
+                        eq("0"), eq("1"), eq("9"), eq("RECOVER_MISSING"));
+
+        adjudicator.initializeAuctionIfMissing(activeItem(), List.of(9L));
+
+        ArgumentCaptor<String> lua = ArgumentCaptor.forClass(String.class);
+        verify(script).eval(
+                eq(RScript.Mode.READ_WRITE),
+                lua.capture(),
+                eq(RScript.ReturnType.STATUS),
+                anyList(),
+                eq("7"), eq("5"), eq("Camera"), eq("2"),
+                eq("80000"), eq("80000"), eq(""), eq("0"),
+                eq("5000"), eq("-1"), anyString(), eq("10"),
+                eq("0"), eq("1"), eq("9"), eq("RECOVER_MISSING"));
+        assertThat(lua.getValue())
+                .contains("redis.call('EXISTS', stateKey)");
+        assertThat(lua.getValue().indexOf(
+                "redis.call('EXISTS', stateKey)"))
+                .isLessThan(lua.getValue().indexOf(
+                        "redis.call('HGET', stateKey, 'status')"));
+        assertThat(lua.getValue().indexOf(
+                "redis.call('EXISTS', stateKey)"))
+                .isLessThan(lua.getValue().indexOf(
+                        "redis.call('DEL', stateKey"));
+    }
+
+    @Test
+    void stateExistenceReadsTheTypedAuctionStateKey() {
+        RMap<String, String> state = mock(RMap.class);
+        doReturn(state).when(redissonClient).getMap(
+                "auction:{auction}:7:state", StringCodec.INSTANCE);
+        when(state.isExists()).thenReturn(true);
+
+        assertThat(adjudicator.hasState(7L)).isTrue();
+    }
+
+    @Test
+    void backlogReportsConsumerGroupPendingAndDeadLetterStreamLengths() {
+        RStream<String, String> accepted = mock(RStream.class);
+        RStream<String, String> deadLetters = mock(RStream.class);
+        PendingResult pending = new PendingResult(
+                3L, null, null, java.util.Map.of("consumer-1", 3L));
+        doReturn(accepted).when(redissonClient).getStream(
+                "auction:{auction}:bid:stream", StringCodec.INSTANCE);
+        doReturn(deadLetters).when(redissonClient).getStream(
+                "auction:{auction}:bid:dlq", StringCodec.INSTANCE);
+        when(accepted.getPendingInfo("auction-bid-persistence"))
+                .thenReturn(pending);
+        when(deadLetters.size()).thenReturn(2L);
+
+        assertThat(adjudicator.getBacklog("auction-bid-persistence"))
+                .isEqualTo(new RedisBidAdjudicator.Backlog(3L, 2L));
     }
 
     @Test

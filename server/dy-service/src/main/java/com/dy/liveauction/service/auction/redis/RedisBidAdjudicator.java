@@ -4,9 +4,11 @@ import com.dy.liveauction.common.exception.BizException;
 import com.dy.liveauction.common.exception.ErrorCode;
 import com.dy.liveauction.dao.entity.AuctionItem;
 import lombok.RequiredArgsConstructor;
+import org.redisson.api.PendingResult;
 import org.redisson.api.RMap;
 import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RScript;
+import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
 import org.springframework.beans.factory.annotation.Value;
@@ -36,6 +38,13 @@ public class RedisBidAdjudicator {
             local rankingKey = KEYS[3]
             local endZSetKey = KEYS[4]
 
+            local registrantCount = tonumber(ARGV[14])
+            local initializeMode = ARGV[15 + registrantCount] or 'REPLACE_OPEN'
+            if initializeMode == 'RECOVER_MISSING'
+                    and redis.call('EXISTS', stateKey) == 1 then
+                return 'SKIPPED_EXISTING'
+            end
+
             local existingStatus = redis.call('HGET', stateKey, 'status')
             if existingStatus == '3'
                     or existingStatus == '4'
@@ -59,7 +68,6 @@ public class RedisBidAdjudicator {
                 'delaySeconds', ARGV[12],
                 'version', ARGV[13])
 
-            local registrantCount = tonumber(ARGV[14])
             for i = 1, registrantCount do
                 redis.call('SADD', registrantsKey, ARGV[14 + i])
             end
@@ -252,8 +260,36 @@ public class RedisBidAdjudicator {
         return enabled;
     }
 
+    public boolean hasState(Long itemId) {
+        return redissonClient.getMap(
+                stateKey(itemId), StringCodec.INSTANCE).isExists();
+    }
+
+    public Backlog getBacklog(String group) {
+        RStream<String, String> accepted =
+                redissonClient.getStream(bidStreamKey(), StringCodec.INSTANCE);
+        PendingResult pendingInfo = accepted.getPendingInfo(group);
+        long pending = pendingInfo == null ? 0L : pendingInfo.getTotal();
+        long deadLetters = redissonClient
+                .getStream(deadLetterKey(), StringCodec.INSTANCE)
+                .size();
+        return new Backlog(pending, deadLetters);
+    }
+
     public boolean initializeAuction(
             AuctionItem item, Collection<Long> registrantIds) {
+        return initializeAuction(item, registrantIds, false);
+    }
+
+    public boolean initializeAuctionIfMissing(
+            AuctionItem item, Collection<Long> registrantIds) {
+        return initializeAuction(item, registrantIds, true);
+    }
+
+    private boolean initializeAuction(
+            AuctionItem item,
+            Collection<Long> registrantIds,
+            boolean recoverMissingOnly) {
         Collection<Long> safeRegistrantIds = registrantIds == null ? List.of() : registrantIds;
         List<Object> args = new ArrayList<>();
         args.add(String.valueOf(item.getId()));
@@ -271,6 +307,9 @@ public class RedisBidAdjudicator {
         args.add(String.valueOf(item.getRedisVersion() == null ? 0L : item.getRedisVersion()));
         args.add(String.valueOf(safeRegistrantIds.size()));
         safeRegistrantIds.forEach(id -> args.add(String.valueOf(id)));
+        if (recoverMissingOnly) {
+            args.add("RECOVER_MISSING");
+        }
 
         Object decision = redissonClient.getScript(StringCodec.INSTANCE).eval(
                 RScript.Mode.READ_WRITE,
@@ -286,6 +325,9 @@ public class RedisBidAdjudicator {
             return true;
         }
         if ("SKIPPED_TERMINAL".equals(String.valueOf(decision))) {
+            return false;
+        }
+        if ("SKIPPED_EXISTING".equals(String.valueOf(decision))) {
             return false;
         }
         throw new BizException(500,
@@ -505,7 +547,14 @@ public class RedisBidAdjudicator {
         return KEY_PREFIX + "bid:stream";
     }
 
+    private static String deadLetterKey() {
+        return KEY_PREFIX + "bid:dlq";
+    }
+
     private static String endZSetKey() {
         return KEY_PREFIX + "end:zset";
+    }
+
+    public record Backlog(long pendingCount, long deadLetterCount) {
     }
 }

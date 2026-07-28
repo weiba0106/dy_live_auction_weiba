@@ -14,6 +14,14 @@ import java.util.List;
 @Mapper
 public interface AuctionItemMapper extends BaseMapper<AuctionItem> {
 
+    @Select("""
+            SELECT *
+            FROM auction_items
+            WHERE status IN (1, 2)
+            ORDER BY id
+            """)
+    List<AuctionItem> selectOpenAuctions();
+
     @Select("SELECT * FROM auction_items WHERE id = #{itemId} FOR UPDATE")
     AuctionItem selectByIdForUpdate(@Param("itemId") Long itemId);
 
