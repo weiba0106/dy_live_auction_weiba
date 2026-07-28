@@ -2,12 +2,26 @@ import { useEffect, useState } from 'react'
 import { Table, Tag, Empty } from 'antd'
 import { userApi } from '../../api/business'
 
+interface BidRecord {
+  id: number
+  itemId: number
+  bidAmount: number
+  bidTime: string
+  isValid: number
+}
+
+interface ApiResult<T> {
+  data: T
+}
+
 export default function MyBidsPage() {
-  const [list, setList] = useState<any[]>([])
+  const [list, setList] = useState<BidRecord[]>([])
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    userApi.myBids().then((res: any) => setList(res.data || [])).finally(() => setLoading(false))
+    userApi.myBids()
+      .then((response) => setList((response as unknown as ApiResult<BidRecord[]>).data || []))
+      .finally(() => setLoading(false))
   }, [])
 
   const columns = [

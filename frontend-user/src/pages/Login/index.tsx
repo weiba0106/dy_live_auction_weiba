@@ -4,31 +4,61 @@ import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../../stores/auth'
 import { authApi } from '../../api/auth'
 
+interface LoginValues {
+  username: string
+  password: string
+}
+
+interface RegisterValues extends LoginValues {
+  nickname: string
+}
+
+interface AuthResult {
+  data: {
+    token: string
+    userId: number
+    nickname: string
+    role: number
+  }
+}
+
+function errorText(error: unknown, fallback: string) {
+  if (!error || typeof error !== 'object') return fallback
+  const value = error as {
+    message?: unknown
+    response?: { data?: { message?: unknown } }
+  }
+  if (typeof value.response?.data?.message === 'string') return value.response.data.message
+  return typeof value.message === 'string' ? value.message : fallback
+}
+
 export default function LoginPage() {
   const navigate = useNavigate()
   const { setAuth, isLoggedIn } = useAuthStore()
 
-  useEffect(() => { if (isLoggedIn()) navigate('/') }, [])
+  useEffect(() => {
+    if (isLoggedIn()) navigate('/')
+  }, [isLoggedIn, navigate])
 
-  const onLogin = async (values: any) => {
+  const onLogin = async (values: LoginValues) => {
     try {
-      const res: any = await authApi.login(values)
+      const res = await authApi.login(values) as unknown as AuthResult
       setAuth(res.data.token, res.data.userId, res.data.nickname, res.data.role)
       message.success('欢迎回来 👋')
       navigate('/')
-    } catch (e: any) {
-      message.error(e.response?.data?.message || '登录失败')
+    } catch (error: unknown) {
+      message.error(errorText(error, '登录失败'))
     }
   }
 
-  const onRegister = async (values: any) => {
+  const onRegister = async (values: RegisterValues) => {
     try {
-      const res: any = await authApi.register({ ...values, role: 2 })
+      const res = await authApi.register({ ...values, role: 2 }) as unknown as AuthResult
       setAuth(res.data.token, res.data.userId, res.data.nickname, res.data.role)
       message.success('注册成功 🎉')
       navigate('/')
-    } catch (e: any) {
-      message.error(e.response?.data?.message || '注册失败')
+    } catch (error: unknown) {
+      message.error(errorText(error, '注册失败'))
     }
   }
 

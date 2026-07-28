@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Table, Button, Tag, message, Empty } from 'antd'
 import { DollarOutlined } from '@ant-design/icons'
 import { userApi } from '../../api/business'
@@ -9,18 +9,46 @@ const OrderStatusMap: Record<number, { text: string; color: string }> = {
   3: { text: '已取消', color: 'default' },
 }
 
-export default function MyOrdersPage() {
-  const [list, setList] = useState<any[]>([])
-  const [loading, setLoading] = useState(true)
-  const load = () => {
-    setLoading(true)
-    userApi.myOrders().then((res: any) => setList(res.data || [])).finally(() => setLoading(false))
+interface OrderRecord {
+  id: number
+  itemId: number
+  finalPrice: number
+  status: number
+  createdAt: string
+  paidAt: string | null
+}
+
+interface ApiResult<T> {
+  data: T
+}
+
+function errorText(error: unknown, fallback: string) {
+  if (!error || typeof error !== 'object') return fallback
+  const value = error as {
+    message?: unknown
+    response?: { data?: { message?: unknown } }
   }
-  useEffect(() => { load() }, [])
+  if (typeof value.response?.data?.message === 'string') return value.response.data.message
+  return typeof value.message === 'string' ? value.message : fallback
+}
+
+export default function MyOrdersPage() {
+  const [list, setList] = useState<OrderRecord[]>([])
+  const [loading, setLoading] = useState(true)
+  const load = useCallback(() => {
+    setLoading(true)
+    userApi.myOrders()
+      .then((response) => setList((response as unknown as ApiResult<OrderRecord[]>).data || []))
+      .finally(() => setLoading(false))
+  }, [])
+  useEffect(() => {
+    const timer = window.setTimeout(load, 0)
+    return () => window.clearTimeout(timer)
+  }, [load])
 
   const handlePay = async (orderId: number) => {
     try { await userApi.pay(orderId); message.success('🎉 支付成功！'); load() }
-    catch (e: any) { message.error(e.response?.data?.message || '支付失败') }
+    catch (error: unknown) { message.error(errorText(error, '支付失败')) }
   }
 
   const columns = [
@@ -32,7 +60,7 @@ export default function MyOrdersPage() {
     { title: '付款时间', dataIndex: 'paidAt', render: (v: string | null) => v || '-' },
     {
       title: '', key: 'actions', width: 80,
-      render: (_: any, r: any) =>
+      render: (_: unknown, r: OrderRecord) =>
         r.status === 1 ? <Button type="primary" size="small" ghost icon={<DollarOutlined />} style={{ borderRadius: 16, borderColor: '#fe2c55', color: '#fe2c55' }} onClick={() => handlePay(r.id)}>付款</Button> : null,
     },
   ]

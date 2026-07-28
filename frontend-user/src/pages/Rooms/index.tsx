@@ -5,13 +5,19 @@ import { useNavigate } from 'react-router-dom'
 import { roomApi } from '../../api/business'
 import type { LiveRoom } from '../../types'
 
+interface ApiResult<T> {
+  data: T
+}
+
 export default function RoomsPage() {
   const [rooms, setRooms] = useState<LiveRoom[]>([])
   const [loading, setLoading] = useState(true)
   const navigate = useNavigate()
 
   const load = () => {
-    roomApi.list().then((res: any) => setRooms(res.data || [])).finally(() => setLoading(false))
+    roomApi.list()
+      .then((response) => setRooms((response as unknown as ApiResult<LiveRoom[]>).data || []))
+      .finally(() => setLoading(false))
   }
 
   useEffect(() => { load() }, [])
@@ -19,8 +25,8 @@ export default function RoomsPage() {
   // 每 5 秒轮询在线人数
   useEffect(() => {
     const timer = setInterval(() => {
-      roomApi.list().then((res: any) => {
-        const data: LiveRoom[] = res.data || []
+      roomApi.list().then((response) => {
+        const data = (response as unknown as ApiResult<LiveRoom[]>).data || []
         setRooms(prev => prev.map(r => {
           const fresh = data.find(d => d.id === r.id)
           return fresh ? { ...r, online: fresh.online } : r

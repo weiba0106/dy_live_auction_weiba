@@ -1,8 +1,8 @@
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
-import { ConfigProvider, theme, Layout, Button, Space, Avatar, Badge } from 'antd'
+import { ConfigProvider, theme, Layout, Button, Space } from 'antd'
 import {
   HomeOutlined, HistoryOutlined, OrderedListOutlined,
-  LoginOutlined, LogoutOutlined, FireFilled,
+  LoginOutlined, LogoutOutlined,
 } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from './stores/auth'
