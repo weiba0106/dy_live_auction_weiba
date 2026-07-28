@@ -728,3 +728,32 @@ POST /api/order/{id}/payment-simulation-result
 - 不覆盖或清理无关修改。
 - 构建产物不纳入功能提交。
 - 数据库变更以可重复执行的迁移 SQL 和独立的初始化附加 SQL 交付，不覆盖工作区中已有的 `docs/init.sql` 用户改动。
+
+## 14. 实施状态（2026-07-28）
+
+### 14.1 已实现
+
+- 报名、固定 10% 保证金冻结、首次报名后的规则锁定及报名 API。
+- 创建/开拍预热 Redis，未报名拦截、`requestId` 幂等、同槽 Lua 原子出价裁决和 Redis-only 写路径。
+- Redis Stream 消费组落库、pending 认领、最多 5 次投递及原子 DLQ+ACK。
+- Redis 原子结束、MySQL 幂等结算、未中标释放、赢家抵扣/罚没、取消恢复及启动恢复。
+- 15 分钟截止、3 分钟保护、默认成功模拟支付、受控处理中/失败模式、迟到成功退款及 `status + version` CAS。
+- 用户端报名/出价/倒计时/支付体验和管理端规则锁定/零报名警告/订单状态展示。
+- Redis AOF `appendonly yes`、`appendfsync everysec` 与持久卷部署模板。
+
+### 14.2 本轮实测证据
+
+- `PaymentRaceIT` 显式执行：1 个测试通过，内部运行 25 轮双线程支付成功/保护期关闭竞争；去掉原子 CAS 的 RED 变体实际捕获到 `FORFEIT + OFFSET` 双写，恢复原子 CAS 后每轮只有一个终态保证金动作。
+- `mvn -f server/pom.xml test`：`dy-service` 126 个、`dy-api` 2 个测试通过，0 失败、0 错误、0 跳过。
+- `mvn -f server/pom.xml package`：同一 128 个测试通过，五个 Maven reactor 模块构建成功。
+- 用户端：2 个测试文件、26 个测试通过，ESLint 与生产构建通过。
+- 管理端：1 个测试文件、7 个测试通过，ESLint 与生产构建通过。
+- `RedisBidAdjudicatorIT` 显式定向编译成功；默认未设置 `redis.it=true` 时整类按设计跳过（Surefire 报告 1 个容器级 skip）。
+
+### 14.3 环境受限验证
+
+- 当前机器没有 Docker、`redis-server` 或 `redis-cli`，也没有外部隔离 Redis 配置，因此未运行真实 Redis Lua；不能将默认 skip 表述为真实集成通过。
+- 当前只有 MySQL 客户端，没有获批隔离测试库；没有读取真实 `application.yml` 凭据或写入用户业务库。`PaymentRaceIT` 是真实服务代码配合线程安全 CAS 替身的并发合同，不替代 Spring 事务/MySQL 隔离级别集成测试。
+- 当前 Codex 环境没有可用浏览器，未进行交互或截图视觉验收。管理端冻结保证金合计仍明确显示为 `registrationCount × depositAmount` 估算值，后端尚未提供持久化聚合字段。
+
+详细部署、API、手工验收和 opt-in Redis 测试命令见 `docs/auction-registration-payment-test-checklist.md`。

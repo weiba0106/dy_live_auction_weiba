@@ -1659,3 +1659,36 @@ git commit -m "test: verify auction registration and payment flow"
 - Optional Redis integration test is either passing or explicitly reported as environment-blocked.
 - The final branch contains no unrelated user files or generated build outputs.
 - Registration, Lua adjudication, Stream persistence, settlement, payment protection, and both frontend experiences match the approved design.
+
+---
+
+## Execution Status (2026-07-28)
+
+| Task | Status | Commit / evidence |
+|---|---|---|
+| 1. Schema, domain, calculation | COMPLETE | `e015af3`, `e8ce796`, `982eb75` |
+| 2. Registration and deposit freeze | COMPLETE | `4dea676`, `b362d83` |
+| 3. Redis preheat and Lua bid path | COMPLETE | `cc0d1ea`, `b4a7585` |
+| 4. Stream persistence and DLQ | COMPLETE | `361f397`, `58b6cfe` |
+| 5. Atomic close and deposit settlement | COMPLETE | `96198a3`, `72b2f6c`, `9c66c6d` |
+| 6. Protected simulated payment | COMPLETE | `41e6e09` |
+| 7. Redis recovery and AOF | COMPLETE | `c652e16` |
+| 8. User registration/bidding UI | COMPLETE | `9a111f9` |
+| 9. Payment/admin UI | COMPLETE | `b408af0` |
+| 10. Integration contracts and docs | COMPLETE | `PaymentRaceIT`, opt-in `RedisBidAdjudicatorIT`, README and acceptance checklist in this commit |
+
+### Fresh final-task verification
+
+- Explicit `PaymentRaceIT`: 1 passed, 0 failed/errors/skipped; the test performs 25 two-thread races.
+- Default backend test and package gates: 126 service + 2 API tests passed in each command.
+- User frontend: 26 tests passed; lint and build passed.
+- Admin frontend: 7 tests passed; lint and build passed.
+- `RedisBidAdjudicatorIT`: compiled and default-skipped as designed. Real execution is environment-blocked because Docker/Redis and an isolated external Redis database are unavailable.
+- Real MySQL transaction/migration execution remains environment-blocked because no approved isolated database exists.
+- Interactive browser visual QA remains unavailable; automated frontend gates passed. The admin frozen-deposit aggregate is intentionally labelled as an estimate because the backend has no `frozenDepositTotal` field.
+
+### Plan deviations recorded
+
+- The proposed source-text Lua contract test was not implemented because it would only test source text. Behavioral Java boundary tests plus the opt-in real Redis test cover the contract instead.
+- `PaymentRaceIT` is explicitly a service concurrency contract with an atomic in-memory mapper boundary; it does not claim to prove actual MySQL transaction isolation.
+- PowerShell blocked `npm.ps1` under the machine execution policy, so the identical npm CLI was executed through `npm.cmd`; no policy was changed.

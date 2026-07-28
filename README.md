@@ -10,7 +10,7 @@
 
 - **主播端**（PC 管理后台）：创建直播间 -> 发布拍品 -> 配置竞拍规则 -> 开始竞拍 -> 查看成交订单
 - **用户端**（PC 浏览器）：浏览直播间 -> 查看实时价格 -> 出价 -> 实时排名 -> 支付订单
-- **核心能力**：状态机管理竞拍生命周期 | Redis 分布式锁防重复出价 | WebSocket 毫秒级实时推送 | Redis 缓存加速读写 | 封顶价自动成交 | 延时机制
+- **核心能力**：报名与 10% 保证金冻结 | Redis Lua 原子出价裁决 | Redis Stream 异步落库 | WebSocket 实时推送 | 封顶价自动成交 | 延时竞拍 | 受保护的模拟支付
 
 ---
 
@@ -83,9 +83,69 @@ npm run dev
 
 1. 打开 http://localhost:3000 -> 注册主播账号
 2. 创建直播间 -> 开播
-3. 发布竞拍 -> 开始竞拍
+3. 发布待开始竞拍
 4. 打开 http://localhost:4000 -> 注册普通用户 -> 点进直播间
-5. 出价 -> 等待竞拍结束 -> 查看订单
+5. 用户报名并冻结起拍价 10% 的保证金
+6. 主播开始竞拍，报名关闭；已报名用户携带唯一 `requestId` 出价
+7. 竞拍结束后查看订单，在 15 分钟内支付；已发起的处理中支付最多再保护 3 分钟
+8. 未中标保证金自动释放；中标保证金抵扣尾款，超时未付则罚没
+
+---
+
+## 报名、竞拍与支付部署要点
+
+### 数据库迁移顺序
+
+- 全新数据库：先执行 `docs/init.sql`，再执行 `docs/auction-registration-payment-schema.sql`。
+- 已运行 `redis-lua` 基线的数据库：备份后执行可重复的 `docs/auction-registration-payment-migration.sql`。
+- 更老的数据库：先核对并执行一次性 `docs/production-hardening-migration.sql`，再执行上述报名支付迁移。`production-hardening-migration.sql` 不是可重复脚本，执行前必须检查列和索引是否已经存在。
+- 不要把开发机的真实数据库凭据写入仓库；以 `server/dy-api/src/main/resources/application-example.yml` 为配置模板。
+
+### Redis 持久化与运维
+
+竞拍进行期间 Redis 是实时裁决权威，Redis 不可用时系统拒绝出价，不回退到 MySQL。生产 Redis 必须启用 AOF：
+
+```text
+appendonly yes
+appendfsync everysec
+```
+
+仓库部署模板 `docs/deploy/docker-compose.yml` 已启用 AOF 并挂载 `redis-data`。上线前可用 `CONFIG GET appendonly`、`CONFIG GET appendfsync` 和 `INFO persistence` 复核。
+
+出价事件使用 Stream `auction:{auction}:bid:stream`，默认消费组为 `auction-bid-persistence`，失败消息最多投递 5 次后进入 `auction:{auction}:bid:dlq`。常用检查命令：
+
+```bash
+redis-cli XINFO GROUPS 'auction:{auction}:bid:stream'
+redis-cli XPENDING 'auction:{auction}:bid:stream' auction-bid-persistence
+redis-cli XRANGE 'auction:{auction}:bid:dlq' - +
+```
+
+### 核心用户 API
+
+所有写接口都需要登录态/JWT：
+
+```text
+POST /api/auction/{id}/register
+GET  /api/auction/{id}/registration
+GET  /api/user/registrations
+POST /api/auction/{id}/bid
+POST /api/order/{id}/pay
+GET  /api/order/{id}/payment-status
+POST /api/order/{id}/payment-simulation-result?result=SUCCESS
+```
+
+出价请求必须使用 JSON，并为每次用户操作生成稳定且唯一的 `requestId`；网络重试必须复用原值：
+
+```json
+{
+  "amount": 850.00,
+  "requestId": "bid-user9-item7-0001"
+}
+```
+
+模拟支付缺省为 `SUCCESS`。只有演示环境将 `auction.payment.simulation-control-enabled` 设为 `true` 后，才允许显式使用 `PROCESSING` 或 `FAILED`，以及修改模拟结果；生产环境必须设为 `false`。关闭订单后收到迟到成功会进入 `REFUNDING -> REFUNDED`，已罚没保证金不会恢复。
+
+完整手工验收、状态说明、Redis 检查和测试限制见 [报名竞拍支付验收清单](docs/auction-registration-payment-test-checklist.md)。
 
 ---
 
@@ -148,8 +208,8 @@ server:
 spring:
   datasource:
     url: jdbc:mysql://127.0.0.1:3306/dy_live_auction?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
-    username: root
-    password: 123456
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:change-me}
 
 # Redis（自定义前缀，手动创建 RedissonClient）
 redis:
