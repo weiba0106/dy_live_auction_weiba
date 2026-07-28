@@ -192,7 +192,7 @@ mvn -f server/pom.xml -pl dy-service -am -DfailIfNoTests=false `
 
 如需密码再加 `-Dredis.it.password=...`。该测试会删除隔离 DB 中共享的竞拍 Stream/ZSet key；严禁指向开发、测试共享或生产 Redis DB。
 
-`PaymentRaceIT` 是可执行的服务级并发合同：真实运行 `PaymentServiceImpl`，以线程安全内存替身模拟 MySQL CAS。它证明只有 CAS 赢家触发终态保证金动作，但不等价于真实 Spring 事务/MySQL 隔离级别集成测试。
+`PaymentRaceIT` 是可执行的服务级并发合同：真实运行 `PaymentServiceImpl` 和 `DepositSettlementServiceImpl`，以线程安全内存替身模拟 MySQL 的订单、报名、余额和唯一流水约束。它直接断言只产生一条 `DEPOSIT_OFFSET` 或 `DEPOSIT_FORFEIT` 终态流水，但不等价于真实 Spring 事务/MySQL 隔离级别集成测试。
 
 ## 7. 2026-07-28 环境限制
 

@@ -1679,11 +1679,11 @@ git commit -m "test: verify auction registration and payment flow"
 
 ### Fresh final-task verification
 
-- Explicit `PaymentRaceIT`: 1 passed, 0 failed/errors/skipped; the test performs 25 two-thread races.
+- Explicit `PaymentRaceIT`: 1 passed, 0 failed/errors/skipped; the test performs 25 two-thread races through the real payment and deposit-settlement services and asserts exactly one real terminal deposit ledger type.
 - Default backend test and package gates: 126 service + 2 API tests passed in each command.
 - User frontend: 26 tests passed; lint and build passed.
 - Admin frontend: 7 tests passed; lint and build passed.
-- `RedisBidAdjudicatorIT`: compiled and default-skipped as designed. Real execution is environment-blocked because Docker/Redis and an isolated external Redis database are unavailable.
+- `RedisBidAdjudicatorIT`: compiled and default-skipped as designed; its concurrent case reads the real Stream in ID order and checks all 50 versions, amounts, and unique request IDs. Real execution is environment-blocked because Docker/Redis and an isolated external Redis database are unavailable.
 - Real MySQL transaction/migration execution remains environment-blocked because no approved isolated database exists.
 - Interactive browser visual QA remains unavailable; automated frontend gates passed. The admin frozen-deposit aggregate is intentionally labelled as an estimate because the backend has no `frozenDepositTotal` field.
 

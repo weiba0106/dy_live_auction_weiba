@@ -10,7 +10,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.redisson.Redisson;
+import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
+import org.redisson.api.StreamMessageId;
 import org.redisson.client.codec.StringCodec;
 import org.redisson.config.Config;
 
@@ -18,7 +20,10 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -208,7 +213,20 @@ class RedisBidAdjudicatorIT {
         assertThat(finalSnapshot.currentPrice()).isEqualByComparingTo("150.00");
         assertThat(finalSnapshot.bidCount()).isEqualTo(50);
         assertThat(finalSnapshot.version()).isEqualTo(50L);
-        assertThat(streamSize()).isEqualTo(50L);
+        List<Map<String, String>> entries = streamEntries();
+        assertThat(entries).hasSize(50);
+        Set<String> requestIds = new HashSet<>();
+        for (int index = 0; index < entries.size(); index++) {
+            Map<String, String> entry = entries.get(index);
+            int expectedSequence = index + 1;
+            assertThat(entry.get("event")).isEqualTo("BID_ACCEPTED");
+            assertThat(entry.get("version"))
+                    .isEqualTo(String.valueOf(expectedSequence));
+            assertThat(entry.get("amountCents"))
+                    .isEqualTo(String.valueOf(10_000 + expectedSequence * 100));
+            assertThat(requestIds.add(entry.get("requestId"))).isTrue();
+        }
+        assertThat(requestIds).hasSize(50);
     }
 
     @Test
@@ -253,6 +271,14 @@ class RedisBidAdjudicatorIT {
     private long streamSize() {
         return redisson.getStream(
                 KEY_PREFIX + "bid:stream", StringCodec.INSTANCE).size();
+    }
+
+    private List<Map<String, String>> streamEntries() {
+        RStream<String, String> stream = redisson.getStream(
+                KEY_PREFIX + "bid:stream", StringCodec.INSTANCE);
+        return new ArrayList<>(stream
+                .range(StreamMessageId.MIN, StreamMessageId.MAX)
+                .values());
     }
 
     private void deleteTestKeys() {

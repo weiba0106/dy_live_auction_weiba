@@ -743,12 +743,12 @@ POST /api/order/{id}/payment-simulation-result
 
 ### 14.2 本轮实测证据
 
-- `PaymentRaceIT` 显式执行：1 个测试通过，内部运行 25 轮双线程支付成功/保护期关闭竞争；去掉原子 CAS 的 RED 变体实际捕获到 `FORFEIT + OFFSET` 双写，恢复原子 CAS 后每轮只有一个终态保证金动作。
+- `PaymentRaceIT` 显式执行：1 个测试通过，内部运行 25 轮双线程支付成功/保护期关闭竞争；测试真实运行 `PaymentServiceImpl` 与 `DepositSettlementServiceImpl`，并直接断言每轮只写一条 `DEPOSIT_OFFSET` 或 `DEPOSIT_FORFEIT` 流水。去掉原子 CAS 的 RED 变体实际捕获到双终态动作，旧的 recording fake 又被新增流水断言以 0 条实际流水拒绝。
 - `mvn -f server/pom.xml test`：`dy-service` 126 个、`dy-api` 2 个测试通过，0 失败、0 错误、0 跳过。
 - `mvn -f server/pom.xml package`：同一 128 个测试通过，五个 Maven reactor 模块构建成功。
 - 用户端：2 个测试文件、26 个测试通过，ESLint 与生产构建通过。
 - 管理端：1 个测试文件、7 个测试通过，ESLint 与生产构建通过。
-- `RedisBidAdjudicatorIT` 显式定向编译成功；默认未设置 `redis.it=true` 时整类按设计跳过（Surefire 报告 1 个容器级 skip）。
+- `RedisBidAdjudicatorIT` 显式定向编译成功；50 并发场景会按 Stream ID 顺序逐条断言 `version=1..50`、`amountCents=10100..15000` 和 50 个唯一 `requestId`。默认未设置 `redis.it=true` 时整类按设计跳过（Surefire 报告 1 个容器级 skip）。
 
 ### 14.3 环境受限验证
 
