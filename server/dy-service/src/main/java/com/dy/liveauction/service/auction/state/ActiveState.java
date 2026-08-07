@@ -5,9 +5,18 @@ import com.dy.liveauction.dao.entity.AuctionItem;
 /**
  * 竞拍中状态 —— 用户正在出价
  *
- * 允许操作：cancel()    -> CANCELLED
- * 允许操作：end()       -> SOLD / ENDED
- * 禁止操作：start()
+ * 状态码：2
+ *
+ * 允许的操作：
+ *   - cancel() -> CANCELLED（商家取消拍卖）
+ *   - end()    -> SOLD/ENDED（拍卖时间到期）
+ *
+ * 禁止的操作：
+ *   - start()（已经在进行中）
+ *
+ * 结束时的状态判断：
+ *   - 有胜者（currentBidderId 不为空）→ SOLD
+ *   - 无胜者（流拍）→ ENDED
  */
 public class ActiveState implements AuctionState {
 

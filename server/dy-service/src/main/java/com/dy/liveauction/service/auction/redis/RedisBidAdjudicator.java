@@ -256,15 +256,42 @@ public class RedisBidAdjudicator {
     @Value("${auction.bid.redis-lua-enabled:true}")
     private boolean enabled;
 
+    /**
+     * 判断Redis Lua脚本模式是否启用
+     *
+     * 配置项：auction.bid.redis-lua-enabled
+     * 默认为 true（启用Lua脚本保证原子性）
+     * 可关闭降级到普通模式（不推荐，生产环境可能数据不一致）
+     *
+     * @return 是否启用Lua脚本模式
+     */
     public boolean isEnabled() {
         return enabled;
     }
 
+    /**
+     * 检查拍品在Redis中是否有状态数据
+     *
+     * 用于判断拍卖是否已在Redis中初始化
+     *
+     * @param itemId 拍品ID
+     * @return 是否存在状态数据
+     */
     public boolean hasState(Long itemId) {
         return redissonClient.getMap(
                 stateKey(itemId), StringCodec.INSTANCE).isExists();
     }
 
+    /**
+     * 获取出价消息流的积压情况
+     *
+     * 用于监控和排查：
+     *   - pending：待处理的消息数量（已接收但未被消费）
+     *   - deadLetter：死信消息数量（处理失败被丢弃）
+     *
+     * @param group 消费者组名称
+     * @return 积压统计信息
+     */
     public Backlog getBacklog(String group) {
         RStream<String, String> accepted =
                 redissonClient.getStream(bidStreamKey(), StringCodec.INSTANCE);
@@ -276,11 +303,39 @@ public class RedisBidAdjudicator {
         return new Backlog(pending, deadLetters);
     }
 
+    /**
+     * 初始化拍卖的Redis状态
+     *
+     * 初始化内容：
+     *   - Hash结构存储拍卖核心状态（价格、出价者、时间等）
+     *   - Set结构存储已报名用户列表
+     *   - Sorted Set存储排行榜（按价格排序）
+     *   - 若是ACTIVE状态则加入到期调度队列
+     *
+     * 初始化模式：
+     *   - REPLACE_OPEN：替换已有数据（默认）
+     *   - RECOVER_MISSING：仅当不存在时才初始化
+     *
+     * @param item 拍品实体
+     * @param registrantIds 已报名用户ID列表
+     * @return 是否初始化成功（已终态返回false）
+     */
     public boolean initializeAuction(
             AuctionItem item, Collection<Long> registrantIds) {
         return initializeAuction(item, registrantIds, false);
     }
 
+    /**
+     * 仅在Redis状态缺失时初始化拍卖
+     *
+     * 适用场景：
+     *   系统重启后恢复数据
+     *   避免覆盖已存在的Redis状态
+     *
+     * @param item 拍品实体
+     * @param registrantIds 已报名用户ID列表
+     * @return 是否初始化成功（已有数据返回false）
+     */
     public boolean initializeAuctionIfMissing(
             AuctionItem item, Collection<Long> registrantIds) {
         return initializeAuction(item, registrantIds, true);
@@ -334,10 +389,26 @@ public class RedisBidAdjudicator {
                 "Unknown Redis initialization decision: " + decision);
     }
 
+    /**
+     * 添加用户到报名列表
+     *
+     * 报名后才能参与竞拍
+     *
+     * @param itemId 拍品ID
+     * @param userId 用户ID
+     */
     public void addRegistrant(Long itemId, Long userId) {
         redissonClient.getSet(registrantsKey(itemId), StringCodec.INSTANCE).add(String.valueOf(userId));
     }
 
+    /**
+     * 获取拍卖的当前快照
+     *
+     * 用于查询实时状态，不涉及锁或修改
+     *
+     * @param itemId 拍品ID
+     * @return 拍卖快照（不存在返回null）
+     */
     public RedisAuctionSnapshot getSnapshot(Long itemId) {
         RMap<String, String> map = redissonClient.getMap(stateKey(itemId), StringCodec.INSTANCE);
         if (!map.isExists()) return null;
@@ -352,6 +423,15 @@ public class RedisBidAdjudicator {
                 parseLong(state.get("version"), 0L));
     }
 
+    /**
+     * 获取已到期的拍卖ID列表
+     *
+     * 扫描到期调度有序集合，返回所有endTime <= now的拍品ID
+     * 用于定时任务触发结算
+     *
+     * @param now 当前时间
+     * @return 已到期待结算的拍品ID列表
+     */
     public List<Long> getDueAuctionIds(LocalDateTime now) {
         RScoredSortedSet<String> endSchedule = redissonClient.getScoredSortedSet(
                 endZSetKey(), StringCodec.INSTANCE);
@@ -364,6 +444,18 @@ public class RedisBidAdjudicator {
         return result;
     }
 
+    /**
+     * 关闭已到期的拍卖
+     *
+     * 由定时任务调用，判断拍卖是否到期并关闭
+     * 关闭逻辑：
+     *   - 有胜者：状态改为SOLD(4)
+     *   - 无胜者：状态改为ENDED(3)
+     *
+     * @param itemId 拍品ID
+     * @param nowMs  当前时间戳（毫秒）
+     * @return 关闭后的快照（未到期返回null）
+     */
     public RedisAuctionSnapshot closeIfDue(Long itemId, long nowMs) {
         List<Object> raw = redissonClient.getScript(StringCodec.INSTANCE).eval(
                 RScript.Mode.READ_WRITE,
@@ -375,6 +467,15 @@ public class RedisBidAdjudicator {
         return parseTerminalSnapshot(raw);
     }
 
+    /**
+     * 取消开放的拍卖
+     *
+     * 将拍卖状态改为CANCELLED(5)
+     * 适用于商家取消拍卖
+     *
+     * @param itemId 拍品ID
+     * @return 取消后的快照（不开放返回null）
+     */
     public RedisAuctionSnapshot cancelIfOpen(Long itemId) {
         List<Object> raw = redissonClient.getScript(StringCodec.INSTANCE).eval(
                 RScript.Mode.READ_WRITE,
@@ -385,11 +486,43 @@ public class RedisBidAdjudicator {
         return parseTerminalSnapshot(raw);
     }
 
+    /**
+     * 从到期调度队列中移除拍品
+     *
+     * 当拍卖提前结束（立即购买/取消）时调用
+     *
+     * @param itemId 拍品ID
+     */
     public void removeEndSchedule(Long itemId) {
         redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE)
                 .remove(String.valueOf(itemId));
     }
 
+    /**
+     * 裁决出价请求（核心竞拍逻辑）
+     *
+     * 处理流程：
+     *   1. 幂等检查（requestId防重复）
+     *   2. 报名校验
+     *   3. 状态校验（必须ACTIVE）
+     *   4. 价格校验（最低加价、封顶价）
+     *   5. 延时处理（快结束时出价延长）
+     *   6. 更新状态（价格、胜者、版本）
+     *   7. 发布事件到消息流
+     *
+     * 返回结果包含：
+     *   - 出价是否被接受
+     *   - 新的当前价格和胜者
+     *   - 是否触发了延时
+     *   - 是否立即成交（达到封顶价）
+     *
+     * @param itemId    拍品ID
+     * @param userId    用户ID
+     * @param amount    出价金额
+     * @param now       当前时间
+     * @param requestId 请求ID（用于幂等）
+     * @return 裁决结果
+     */
     public RedisBidAdjudicationResult adjudicate(
             Long itemId, Long userId, BigDecimal amount, LocalDateTime now, String requestId) {
         long amountCents = toCents(amount);
@@ -412,6 +545,20 @@ public class RedisBidAdjudicator {
         return parseResult(itemId, userId, raw);
     }
 
+    /**
+     * 清除拍卖的所有Redis数据
+     *
+     * 清理内容：
+     *   - stateKey：状态Hash
+     *   - rankingKey：排行榜Sorted Set
+     *   - registrantsKey：报名用户Set
+     *   - requestKey：请求幂等Hash
+     *   - endZSetKey：到期调度（单独移除）
+     *
+     * 适用场景：拍卖完全结束后清理Redis
+     *
+     * @param itemId 拍品ID
+     */
     public void clearAuction(Long itemId) {
         redissonClient.getBucket(stateKey(itemId), StringCodec.INSTANCE).delete();
         redissonClient.getScoredSortedSet(rankingKey(itemId), StringCodec.INSTANCE).delete();
@@ -420,6 +567,15 @@ public class RedisBidAdjudicator {
         removeEndSchedule(itemId);
     }
 
+    /**
+     * 检查Redis中的版本号是否匹配
+     *
+     * 用于乐观锁校验：确保数据未被并发修改
+     *
+     * @param itemId  拍品ID
+     * @param version 待校验的版本号
+     * @return 版本是否匹配
+     */
     public boolean isCurrentVersion(Long itemId, Long version) {
         Object current = redissonClient.getMap(stateKey(itemId), StringCodec.INSTANCE).get("version");
         return current != null && Long.parseLong(current.toString()) == version;

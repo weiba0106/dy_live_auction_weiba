@@ -22,6 +22,19 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
 
+/**
+ * 保证金结算服务实现
+ *
+ * 核心功能：
+ *   - 释放/没收保证金
+ *   - 维护报名状态流转
+ *   - 记录资金流水
+ *
+ * 设计要点：
+ *   - 使用乐观锁（transitionStatus）保证状态转换原子性
+ *   - 资金操作与状态转换在同一个事务中
+ *   - 资金流水记录完整审计轨迹
+ */
 @Service
 @RequiredArgsConstructor
 public class DepositSettlementServiceImpl implements DepositSettlementService {
@@ -31,6 +44,15 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
     private final FundFlowMapper fundFlowMapper;
     private final OrderMapper orderMapper;
 
+    /**
+     * 释放单个用户的保证金
+     *
+     * 幂等设计：如果用户未报名，直接返回
+     *
+     * @param itemId 拍品ID
+     * @param userId 用户ID
+     * @param reason 释放原因
+     */
     @Override
     @Transactional
     public void release(Long itemId, Long userId, String reason) {
@@ -42,6 +64,14 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
         releaseRegistration(registration, reason);
     }
 
+    /**
+     * 释放拍品所有报名者的保证金
+     *
+     * 遍历所有FROZEN状态的报名记录，逐个释放
+     *
+     * @param itemId 拍品ID
+     * @param reason 释放原因
+     */
     @Override
     @Transactional
     public void releaseAll(Long itemId, String reason) {
@@ -51,6 +81,15 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
         }
     }
 
+    /**
+     * 释放失败者的保证金（保留胜者）
+     *
+     * 与releaseAll类似，但跳过胜者
+     *
+     * @param itemId    拍品ID
+     * @param winnerId  胜者ID
+     * @param reason    释放原因
+     */
     @Override
     @Transactional
     public void releaseLosers(Long itemId, Long winnerId, String reason) {
@@ -62,6 +101,14 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
         }
     }
 
+    /**
+     * 抵扣胜者保证金
+     *
+     * 状态流转：FROZEN → OFFSET
+     * 资金变动：冻结余额 → 订单抵扣（不退还）
+     *
+     * @param orderId 订单ID
+     */
     @Override
     @Transactional
     public void offsetWinner(Long orderId) {
@@ -69,6 +116,14 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
                 FundFlowType.DEPOSIT_OFFSET, "DEPOSIT_OFFSET:" + orderId, false);
     }
 
+    /**
+     * 没收胜者保证金
+     *
+     * 状态流转：FROZEN → FORFEITED
+     * 资金变动：冻结余额被扣除
+     *
+     * @param orderId 订单ID
+     */
     @Override
     @Transactional
     public void forfeitWinner(Long orderId) {
@@ -76,6 +131,18 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
                 FundFlowType.DEPOSIT_FORFEIT, "DEPOSIT_FORFEIT:" + orderId, true);
     }
 
+    /**
+     * 释放单个报名记录
+     *
+     * 处理流程：
+     *   1. 校验报名记录有效性
+     *   2. 乐观锁更新状态（FROZEN → RELEASED）
+     *   3. 解冻用户资金
+     *   4. 记录资金流水
+     *
+     * @param registration 报名记录
+     * @param reason       释放原因
+     */
     private void releaseRegistration(AuctionRegistration registration, String reason) {
         validateRegistration(registration);
         LocalDateTime now = LocalDateTime.now();
@@ -97,6 +164,23 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
                 registration, null, bizNo, FundFlowType.DEPOSIT_RELEASE)));
     }
 
+    /**
+     * 处理胜者保证金的转换（抵扣/没收）
+     *
+     * 处理流程：
+     *   1. 根据orderId查询订单
+     *   2. 查询胜者报名记录
+     *   3. 校验状态有效性
+     *   4. 乐观锁更新状态
+     *   5. 根据removeFrozenBalance决定是否没收资金
+     *   6. 记录资金流水
+     *
+     * @param orderId            订单ID
+     * @param targetStatus       目标状态（OFFSET/FORFEITED）
+     * @param flowType           资金流类型
+     * @param bizNo              业务编号
+     * @param removeFrozenBalance 是否扣除冻结余额
+     */
     private void transitionWinner(
             Long orderId,
             RegistrationStatus targetStatus,
@@ -130,12 +214,24 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
                 flow(registration, orderId, bizNo, flowType)));
     }
 
+    /**
+     * 确保资金流水记录插入成功
+     *
+     * @param inserted 插入行数
+     * @throws BizException 插入失败
+     */
     private void requireLedgerInsert(int inserted) {
         if (inserted != 1) {
             throw new BizException(500, "Failed to write auction fund ledger");
         }
     }
 
+    /**
+     * 校验报名记录的有效性
+     *
+     * @param registration 报名记录
+     * @throws BizException 数据无效
+     */
     private void validateRegistration(AuctionRegistration registration) {
         BigDecimal amount = registration.getDepositAmount();
         if (registration.getId() == null
@@ -147,6 +243,15 @@ public class DepositSettlementServiceImpl implements DepositSettlementService {
         }
     }
 
+    /**
+     * 构建资金流水记录
+     *
+     * @param registration 报名记录
+     * @param orderId      订单ID（可为null）
+     * @param bizNo        业务编号
+     * @param type         资金流类型
+     * @return 资金流水实体
+     */
     private FundFlow flow(
             AuctionRegistration registration,
             Long orderId,
