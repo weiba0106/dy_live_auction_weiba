@@ -4,3 +4,4 @@ target
 .git
 *.md
 !docs/deploy/*.md
+server/dy-api/src/main/resources/application.yml

@@ -1,311 +1,229 @@
 # 直播竞拍全栈系统（dy_live_auction）
 
-> 抖音电商 AI 全栈课题——「实时竞拍大师」
+一个面向直播场景的实时竞拍系统：主播创建直播间和拍品，买家报名并冻结保证金，竞拍请求由 Redis Lua 原子裁决，结果通过 Redis Stream 异步落库，并通过 STOMP/WebSocket 推送实时状态。
 
----
+## 1. 功能概览
 
-## 项目简介
+- 主播端：直播间、拍品、竞拍规则、开始/取消竞拍、订单查看。
+- 用户端：直播间浏览、报名、实时出价、竞价排名、订单支付。
+- 交易链路：报名冻结 10% 保证金、Redis 原子出价、Stream 异步持久化、延时竞拍、封顶价自动成交。
+- 支持 REST API 和 /ws SockJS/STOMP WebSocket。
 
-一套完整的直播竞拍系统，支持主播发布拍品、配置竞拍规则、用户实时出价、自动成交、订单支付。
-
-- **主播端**（PC 管理后台）：创建直播间 -> 发布拍品 -> 配置竞拍规则 -> 开始竞拍 -> 查看成交订单
-- **用户端**（PC 浏览器）：浏览直播间 -> 查看实时价格 -> 出价 -> 实时排名 -> 支付订单
-- **核心能力**：报名与 10% 保证金冻结 | Redis Lua 原子出价裁决 | Redis Stream 异步落库 | WebSocket 实时推送 | 封顶价自动成交 | 延时竞拍 | 受保护的模拟支付
-
----
-
-## 技术栈
+## 2. 技术栈与版本
 
 | 层 | 技术 |
-|----|------|
-| 前端 | React 18 + TypeScript + Vite + Ant Design 5 + Zustand |
-| 后端 | Java 17 + Spring Boot 2.7.18 + Maven 多模块 |
+| --- | --- |
+| 后端 | Java 17、Spring Boot 2.7.18、Maven 多模块 |
 | ORM | MyBatis-Plus 3.5.5 |
 | 数据库 | MySQL 8.0 |
-| 缓存/锁 | Redis + Redisson 3.23（分布式锁 + Sorted Set 排行榜 + Cache-Aside） |
-| 实时通信 | Spring WebSocket + STOMP + SockJS |
-| 鉴权 | JWT（jjwt 0.11.5） |
-| API 文档 | Knife4j |
+| 缓存/锁 | Redis 7（Redis 6.2+ 也可）、Redisson 3.23.5 |
+| 实时通信 | Spring WebSocket、STOMP、SockJS |
+| 鉴权 | JWT（Authorization: Bearer token） |
+| 前端 | React 19、TypeScript 6、Vite 8、Ant Design 6、Zustand |
 
----
+Vite 8 要求 Node.js 20.19+（或 22.12+）。后端和压测服务建议使用 Java 17。
 
-## 依赖环境
+## 3. 目录
 
-| 软件 | 最低版本 | 说明 |
-|------|---------|------|
-| JDK | 17 | 运行后端 |
-| Maven | 3.6+ | 构建后端 |
-| Node.js | 18+ | 运行前端 |
-| MySQL | 8.0 | 持久化数据 |
-| Redis | 6.2+ | 分布式锁 + 缓存 + 排行榜 |
+```text
+server/          Spring Boot 多模块后端（最终运行 dy-api）
+frontend-user/   用户端 React 应用
+frontend-admin/  主播管理端 React 应用
+docs/init.sql    MySQL 初始化/迁移脚本
+deploy/          压测部署用 Dockerfile、Compose 和环境变量示例
+```
 
----
+## 4. 配置约定
 
-## 启动步骤
+server/dy-api/src/main/resources/application.yml 被 .gitignore 忽略，不要把服务器密码写进 Git。生产/压测环境通过环境变量覆盖配置：
 
-### 1. 初始化数据库
+```bash
+SPRING_DATASOURCE_URL='jdbc:mysql://mysql:3306/dy_live_auction?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true'
+SPRING_DATASOURCE_USERNAME=auction
+SPRING_DATASOURCE_PASSWORD='change-this-password'
+REDIS_SDK_CONFIG_HOST=redis
+REDIS_SDK_CONFIG_PORT=6379
+REDIS_SDK_CONFIG_PASSWORD='change-this-password'
+AUCTION_BID_REDIS_LUA_ENABLED=true
+AUCTION_PAYMENT_SIMULATION_CONTROL_ENABLED=false
+```
+
+JWT 密钥在进程启动时随机生成，重启后旧 Token 会失效；压测期间不要重启后端。Redis Stream 持久化消费者默认使用组 auction-bid-persistence，单个热点竞拍的低价、竞拍结束等业务拒绝属于正常业务结果，不应直接当成系统错误。
+
+## 5. 本地启动
+
+### 5.1 初始化 MySQL 和 Redis
+
 ```bash
 mysql -u root -p < docs/init.sql
+redis-server --appendonly yes --appendfsync everysec
 ```
 
-### 2. 启动 Redis
-```bash
-redis-server
-```
-> 如果使用远程 Redis，修改 application.yml 中 redis.sdk.config.host 和 password。
+### 5.2 启动后端
 
-### 3. 启动后端
 ```bash
 cd server
-mvn clean compile
-mvn spring-boot:run
+mvn -DskipTests package
+java -jar dy-api/target/dy-api-1.0.0-SNAPSHOT.jar
 ```
-- 健康检查: http://localhost:8080/api/health
-- API 文档: http://localhost:8080/doc.html
 
-### 4. 启动前端
+验证：
 
-**管理后台**（:3000）：
 ```bash
-cd frontend-admin
-npm install
+curl http://127.0.0.1:8080/api/health
+```
+
+API 文档地址：http://127.0.0.1:8080/doc.html。
+
+### 5.3 启动前端（可选）
+
+```bash
+cd frontend-user   # 用户端，默认 Vite 端口
+npm ci
+npm run dev
+
+cd ../frontend-admin
+npm ci
 npm run dev
 ```
 
-**用户端**（:4000）：
-```bash
-cd frontend-user
-npm install
-npm run dev
-```
+## 6. Ubuntu 服务器快速部署（压测推荐）
 
-### 5. 使用流程
+Ubuntu 服务器运行后端、MySQL 和 Redis，本机 Windows 只运行压测客户端。MySQL/Redis 不映射公网端口，只开放后端压测端口。
 
-1. 打开 http://localhost:3000 -> 注册主播账号
-2. 创建直播间 -> 开播
-3. 发布待开始竞拍
-4. 打开 http://localhost:4000 -> 注册普通用户 -> 点进直播间
-5. 用户报名并冻结起拍价 10% 的保证金
-6. 主播开始竞拍，报名关闭；已报名用户携带唯一 `requestId` 出价
-7. 竞拍结束后查看订单，在 15 分钟内支付；已发起的处理中支付最多再保护 3 分钟
-8. 未中标保证金自动释放；中标保证金抵扣尾款，超时未付则罚没
+部署文件位于 deploy/：
 
----
+- deploy/compose.perf.yml：MySQL、Redis、后端三服务；
+- deploy/Dockerfile.backend：从仓库根目录构建 dy-api；
+- deploy/.env.perf.example：密码和端口示例。
 
-## 报名、竞拍与支付部署要点
-
-### 数据库迁移顺序
-
-- 全新数据库：先执行 `docs/init.sql`，再执行 `docs/auction-registration-payment-schema.sql`。
-- 已运行 `redis-lua` 基线的数据库：备份后执行可重复的 `docs/auction-registration-payment-migration.sql`。
-- 更老的数据库：先核对并执行一次性 `docs/production-hardening-migration.sql`，再执行上述报名支付迁移。`production-hardening-migration.sql` 不是可重复脚本，执行前必须检查列和索引是否已经存在。
-- 不要把开发机的真实数据库凭据写入仓库；以 `server/dy-api/src/main/resources/application-example.yml` 为配置模板。
-
-### Redis 持久化与运维
-
-竞拍进行期间 Redis 是实时裁决权威，Redis 不可用时系统拒绝出价，不回退到 MySQL。生产 Redis 必须启用 AOF：
-
-```text
-appendonly yes
-appendfsync everysec
-```
-
-仓库部署模板 `docs/deploy/docker-compose.yml` 已启用 AOF 并挂载 `redis-data`。上线前可用 `CONFIG GET appendonly`、`CONFIG GET appendfsync` 和 `INFO persistence` 复核。
-
-出价事件使用 Stream `auction:{auction}:bid:stream`，默认消费组为 `auction-bid-persistence`，失败消息最多投递 5 次后进入 `auction:{auction}:bid:dlq`。常用检查命令：
+### 6.1 Ubuntu 安装 Docker
 
 ```bash
-redis-cli XINFO GROUPS 'auction:{auction}:bid:stream'
-redis-cli XPENDING 'auction:{auction}:bid:stream' auction-bid-persistence
-redis-cli XRANGE 'auction:{auction}:bid:dlq' - +
+sudo apt update
+sudo apt install -y ca-certificates curl
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $(id -un)
+newgrp docker
+docker compose version
 ```
 
-### 核心用户 API
+### 6.2 将项目上传到服务器
 
-所有写接口都需要登录态/JWT：
+在 Windows PowerShell 中执行（把路径和服务器地址替换成自己的）：
 
-```text
-POST /api/auction/{id}/register
-GET  /api/auction/{id}/registration
-GET  /api/user/registrations
-POST /api/auction/{id}/bid
-POST /api/order/{id}/pay
-GET  /api/order/{id}/payment-status
-POST /api/order/{id}/payment-simulation-result?result=SUCCESS
+```powershell
+tar.exe -czf C:\Temp\dy-live-auction.tgz `
+  --exclude=.git --exclude=target --exclude=node_modules `
+  --exclude=server/dy-api/src/main/resources/application.yml `
+  -C E:\java_code\BigProj\dy_live_auction_weiba .
+scp C:\Temp\dy-live-auction.tgz user@SERVER_IP:/tmp/
 ```
 
-出价请求必须使用 JSON，并为每次用户操作生成稳定且唯一的 `requestId`；网络重试必须复用原值：
+Ubuntu 上解压：
+
+```bash
+sudo mkdir -p /opt/dy-live-auction
+sudo tar -xzf /tmp/dy-live-auction.tgz -C /opt/dy-live-auction
+sudo chown -R $(id -un):$(id -gn) /opt/dy-live-auction
+cd /opt/dy-live-auction
+```
+
+### 6.3 配置并启动压测环境
+
+```bash
+cp deploy/.env.perf.example deploy/.env.perf
+chmod 600 deploy/.env.perf
+vi deploy/.env.perf                 # 修改数据库、Redis 密码和对外端口
+
+docker compose --env-file deploy/.env.perf \
+  -f deploy/compose.perf.yml up -d --build
+docker compose --env-file deploy/.env.perf \
+  -f deploy/compose.perf.yml ps
+curl http://127.0.0.1:8080/api/health
+```
+
+首次构建会下载 Maven 和基础镜像，通常需要数分钟。后端容器从仓库根目录构建，已经修正旧 docs/deploy/docker-compose.yml 的相对路径问题；旧 Compose 文件不建议直接使用。
+
+常用运维命令：
+
+```bash
+docker compose --env-file deploy/.env.perf -f deploy/compose.perf.yml logs -f backend
+docker compose --env-file deploy/.env.perf -f deploy/compose.perf.yml restart backend
+docker compose --env-file deploy/.env.perf -f deploy/compose.perf.yml down
+# 仅在确认要清空数据时执行：
+docker compose --env-file deploy/.env.perf -f deploy/compose.perf.yml down -v
+```
+
+### 6.4 防火墙和资源
+
+只放行 SSH 和后端压测端口（默认 8080；如果修改 BACKEND_PORT，请同步修改防火墙规则）：
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow 8080/tcp
+sudo ufw enable
+```
+
+压测时同时观察 docker stats、docker compose ... logs、MySQL 慢查询和 Redis 内存/Stream 长度。服务器内存不足时，优先降低压测并发和 Redis Stream 保留长度，不要把 MySQL/Redis 端口暴露到公网。
+
+## 7. API 与压测入口
+
+主要接口：
+
+| 场景 | 方法 | 路径 |
+| --- | --- | --- |
+| 健康检查 | GET | /api/health |
+| 注册/登录 | POST | /api/auth/register、/api/auth/login |
+| 房间/拍品查询 | GET | /api/rooms、/api/room/{roomId}/auctions |
+| 报名 | POST | /api/auction/{id}/register |
+| 出价 | POST | /api/auction/{id}/bid |
+| 竞价排名 | GET | /api/auction/{id}/ranking |
+| 订单支付 | POST | /api/order/{id}/pay |
+| WebSocket | SockJS/STOMP | /ws，发送 /app/bid，订阅 /topic/auction/{roomId} |
+
+登录后把返回 Token 放入 Authorization: Bearer token。出价 JSON 示例：
 
 ```json
 {
   "amount": 850.00,
-  "requestId": "bid-user9-item7-0001"
+  "requestId": "load-test-user-000001-000001"
 }
 ```
 
-模拟支付缺省为 `SUCCESS`。只有演示环境将 `auction.payment.simulation-control-enabled` 设为 `true` 后，才允许显式使用 `PROCESSING` 或 `FAILED`，以及修改模拟结果；生产环境必须设为 `false`。关闭订单后收到迟到成功会进入 `REFUNDING -> REFUNDED`，已罚没保证金不会恢复。
+同一次重试必须复用同一个 requestId（最长 64 个字符），避免把网络重试误判为多次出价。
 
-完整手工验收、状态说明、Redis 检查和测试限制见 [报名竞拍支付验收清单](docs/auction-registration-payment-test-checklist.md)。
+### 7.1 工具选择
 
----
+推荐 Windows 使用 k6：
 
-## 目录结构
+- HTTP、WebSocket、阶段性加压和阈值都支持；
+- 脚本可提交 Git，结果可输出 JSON/CSV；
+- 单机足够发起本项目常见的数百到数千并发，超出后再考虑多压测机。
 
-```
-dy_live_auction_weiba/
-|
-+-- server/                              # 后端（Spring Boot + Maven 多模块）
-|   +-- pom.xml                          # 父 POM
-|   +-- dy-common/                       # 公共模块：Result、异常、枚举
-|   +-- dy-dao/                          # 持久层：实体、Mapper、MP 配置
-|   +-- dy-service/                      # 业务层：状态机、出价校验、缓存、WS 广播
-|   +-- dy-api/                          # 接口层：Controller、JWT、启动类
-|       +-- src/main/resources/
-|           +-- application.yml          # 应用配置
-|
-+-- frontend-admin/                      # 前端 - 主播 PC 管理后台
-|   +-- src/
-|   |   +-- api/                         # axios 封装 + 接口
-|   |   +-- stores/                      # Zustand auth store
-|   |   +-- pages/Login, Room, Auction, Order/
-|   |   +-- types.ts
-|   +-- vite.config.ts                   # proxy /api -> :8080
-|
-+-- frontend-user/                       # 前端 - 用户端
-|   +-- src/
-|   |   +-- api/                         # axios 封装 + 接口
-|   |   +-- stores/                      # Zustand auth store
-|   |   +-- pages/Login, Rooms, RoomDetail, Bids, Orders/
-|   |   +-- types.ts
-|   +-- index.html                       # CDN 引入 SockJS + StompJS
-|   +-- vite.config.ts                   # proxy /api -> :8080
-|
-+-- docs/                                # 文档
-|   +-- init.sql                         # 建库建表脚本
-|   +-- database-design.md               # 数据库设计
-|   +-- tech-selection.md                # 技术选型
-|   +-- framework-design.md              # 框架设计
-|   +-- state-machine-design.md          # 状态机设计
-|   +-- sequence-diagrams.md             # UML 时序图 + WS 广播参考
-|   +-- online-user-tracking.md          # 在线人数统计
-|
-+-- docker-compose.yml                   # Docker 一键部署
-+-- Dockerfile.admin                     # 管理后台 Docker 镜像
-+-- Dockerfile.user                      # 用户端 Docker 镜像
-+-- server/Dockerfile                    # 后端 Docker 镜像
+### 7.2 压测顺序
+
+1. 先用 1 个用户验证注册、登录、报名、出价和支付完整链路。
+2. 只压 /api/health 和查询接口，确认服务器网络/网关基线。
+3. 再压单个热点拍品的出价，阶段建议 10 -> 50 -> 100 -> 200 VUs，每阶段至少 2～5 分钟。
+4. 最后增加多个拍品/房间，观察数据库连接池、Redis CPU、Stream 积压和落库延迟。
+
+PowerShell 示例：
+
+```powershell
+k6 run -e BASE_URL=http://SERVER_IP:8080 --vus 50 --duration 2m .\loadtest\your-script.js
+k6 run -e BASE_URL=http://SERVER_IP:8080 --out json=.\result.json .\loadtest\your-script.js
 ```
 
----
+不要只看 HTTP 状态码：全局异常处理会把部分业务异常包装成 HTTP 400，应同时检查响应体 code。低于当前价、重复请求、竞拍已结束等是预期业务拒绝；Redis 不可用、Stream DLQ 增长、5xx、超时和数据未落库才是系统问题。
 
-## 配置说明
-
-### application.yml（server/dy-api/src/main/resources/）
-
-```yaml
-server:
-  port: 8080
-
-spring:
-  datasource:
-    url: jdbc:mysql://127.0.0.1:3306/dy_live_auction?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
-    username: ${DB_USERNAME:root}
-    password: ${DB_PASSWORD:change-me}
-
-# Redis（自定义前缀，手动创建 RedissonClient）
-redis:
-  sdk:
-    config:
-      host: localhost
-      port: 6379
-      password:
-      pool-size: 10
-      connect-timeout: 5000
-      idle-timeout: 30000
-
-mybatis-plus:
-  configuration:
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
-    map-underscore-to-camel-case: true
-  global-config:
-    db-config:
-      id-type: auto
-```
-
-### vite.config.ts（前端代理）
-
-```ts
-server: {
-  port: 3000,     // 管理后台 :3000, 用户端 :4000
-  proxy: {
-    '/api': 'http://localhost:8080',
-    '/ws': { target: 'http://localhost:8080', ws: true },
-  },
-}
-```
-
----
-
-## 关键架构决策
-
-| 决策 | 选择 | 理由 |
-|------|------|------|
-| 状态管理 | 状态模式（6 个状态类） | 新增状态不碰老代码 |
-| 实时通信 | Spring STOMP + SockJS | 房间级隔离，千级并发够用 |
-| 分布式锁 | Redisson RLock | 出价幂等性核心保障 |
-| 缓存策略 | Redis Cache-Aside | 读多写少，Redis 不可用自动降级 DB |
-| 排行榜 | Redis Sorted Set | O(logN) 查询 Top N |
-| 在线人数 | 内存 ConcurrentHashMap | 简单可靠，WebSocket 事件驱动 |
-| 鉴权 | JWT 过滤器 | 轻量，无 Spring Security 依赖 |
-| ORM | MyBatis-Plus | 高并发场景精确 SQL 控制 |
-
----
-
-## 系统架构
-
-```
-+------------------+  +------------------+
-|  前端-管理后台    |  |  前端-用户端      |
-|  React+Antd :3000|  |  React+Antd :4000|
-+--------+---------+  +--------+---------+
-         |                    |
-         v                    v
-+------------------+  +------------------+
-|  REST API        |  |  WebSocket       |
-|  JWT AuthFilter  |  |  STOMP Broker    |
-+--------+---------+  +--------+---------+
-         |                    |
-         v                    v
-+------------------------------------------+
-|        业务服务层（dy-service）            |
-|                                          |
-|  AuctionService  OrderService            |
-|  LiveRoomService NotificationService     |
-|  AuthService     CacheService            |
-|                                          |
-|  AuctionStateMachine（状态模式 5 态）      |
-|  AuctionWsBroadcaster（WebSocket 广播）    |
-+--+----+----+----+----+----+----+----+----+
-   |    |    |    |    |    |    |    |
-   v    v    v    v    v    v    v    v
-+------------+  +------------+  +------------+
-|  MySQL 8.0 |  |  Redis     |  |  Spring    |
-|  持久化存储  |  |  缓存 + 锁  |  |  Event     |
-|            |  |            |  |  事件驱动    |
-| 6 张业务表  |  | RLock 锁   |  | 订单 + 通知  |
-|            |  | SortedSet  |  | 监听器       |
-|            |  | 排行榜     |  |            |
-+------------+  +------------+  +------------+
-```
-
-架构图详见 [docs/sequence-diagrams.md](docs/sequence-diagrams.md) 图零。
-
----
-
-## Docker 部署
+## 8. 开发验证
 
 ```bash
-docker-compose up -d      # 一键启动
-docker-compose down       # 停止
+cd server
+mvn test
+cd ../frontend-user && npm test
+cd ../frontend-admin && npm test
 ```
-详见 docs/deploy/README.md
----
+
+提交前确认没有把密码、application.yml、deploy/.env.perf 或构建产物加入 Git。

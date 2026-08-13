@@ -1,0 +1,73 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: dy-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-dy_live_auction}
+      MYSQL_USER: ${MYSQL_USER:-auction}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ../docs/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [dy-net]
+
+  redis:
+    image: redis:7-alpine
+    container_name: dy-redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command: ["sh", "-c", "exec redis-server --appendonly yes --appendfsync everysec --requirepass \"$${REDIS_PASSWORD}\""]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [dy-net]
+
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    container_name: dy-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/${MYSQL_DATABASE:-dy_live_auction}?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: ${MYSQL_USER:-auction}
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_PASSWORD}
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${DB_POOL_SIZE:-30}
+     REDIS_SDK_CONFIG_HOST: redis
+     REDIS_SDK_CONFIG_PORT: 6379
+     REDIS_SDK_CONFIG_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_SDK_CONFIG_POOL_SIZE: ${REDIS_POOL_SIZE:-64}
+      REDIS_SDK_CONFIG_MIN_IDLE_SIZE: ${REDIS_MIN_IDLE_SIZE:-16}
+     AUCTION_BID_REDIS_LUA_ENABLED: ${AUCTION_BID_REDIS_LUA_ENABLED:-true}
+      AUCTION_PAYMENT_SIMULATION_CONTROL_ENABLED: ${AUCTION_PAYMENT_SIMULATION_CONTROL_ENABLED:-false}
+      MYBATIS_PLUS_CONFIGURATION_LOG_IMPL: org.apache.ibatis.logging.nologging.NoLoggingImpl
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    networks: [dy-net]
+
+volumes:
+  mysql_data:
+  redis_data:
+
+networks:
+  dy-net:
+    driver: bridge
