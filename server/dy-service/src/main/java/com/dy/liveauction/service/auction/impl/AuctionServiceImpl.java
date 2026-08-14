@@ -405,7 +405,7 @@ public class AuctionServiceImpl implements AuctionService {
 
     private void afterBidCommitted(AuctionItem item, Long userId, BigDecimal amount, Long oldBidderId, boolean delayed) {
         try {
-            redissonClient.getScoredSortedSet("auction:" + item.getId() + ":ranking")
+            redissonClient.getScoredSortedSet("auction:" + item.getId() + ":ranking", StringCodec.INSTANCE)
                     .add(amount.doubleValue(), userId.toString());
         } catch (Exception e) {
             log.error("排行榜更新失败: itemId={}", item.getId(), e);
