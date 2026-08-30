@@ -30,6 +30,19 @@ public class LiveRoomController {
         return Result.ok(liveRoomService.createRoom(merchantId, title, coverImage, videoUrl, notice));
     }
 
+    /** 修改直播间信息 */
+    @PutMapping("/{id}")
+    public Result<Void> update(@PathVariable Long id,
+                                @RequestParam(required = false) String title,
+                                @RequestParam(required = false) String coverImage,
+                                @RequestParam(required = false) String videoUrl,
+                                @RequestParam(required = false) String notice,
+                                HttpServletRequest request) {
+        Long merchantId = (Long) request.getAttribute("userId");
+        liveRoomService.updateRoom(id, merchantId, title, coverImage, videoUrl, notice);
+        return Result.ok();
+    }
+
     /** 开播 */
     @PostMapping("/{id}/start")
     public Result<Void> start(@PathVariable Long id, HttpServletRequest request) {

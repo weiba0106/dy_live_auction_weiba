@@ -38,6 +38,17 @@ public class LiveRoomServiceImpl implements LiveRoomService {
 
     @Override
     @Transactional
+    public void updateRoom(Long roomId, Long merchantId, String title, String coverImage, String videoUrl, String notice) {
+        LiveRoom room = mustGetMyRoom(roomId, merchantId);
+        if (title != null) room.setTitle(title);
+        if (coverImage != null) room.setCoverImage(coverImage);
+        if (videoUrl != null) room.setVideoUrl(videoUrl);
+        if (notice != null) room.setNotice(notice);
+        liveRoomMapper.updateById(room);
+    }
+
+    @Override
+    @Transactional
     public void startLive(Long roomId, Long merchantId) {
         LiveRoom room = mustGetMyRoom(roomId, merchantId);
         if (room.getStatus() == 2) {

@@ -56,7 +56,7 @@ export default function RoomPage() {
             <Input placeholder="https://..." />
           </Form.Item>
           <Form.Item name="videoUrl" label="直播视频URL" help="支持 .mp4 等直链，若无法播放请检查地址或换一个 CDN 地址">
-            <Input placeholder="如 https://example.com/live.mp4" />
+            <Input placeholder="http://vjs.zencdn.net/v/oceans.mp4" />
           </Form.Item>
           <Form.Item name="notice" label="公告">
             <Input.TextArea rows={3} />
@@ -85,10 +85,14 @@ export default function RoomPage() {
           <Button danger onClick={handleStop}>下播</Button>
         )}
       </div>
+      <Button type="link" style={{ marginTop: 12 }} onClick={() => {
+        const url = prompt('请输入新的视频URL（.mp4直链）', room.videoUrl || '')
+        if (url) roomApi.update(room.id, url).then(() => { message.success('已更新'); loadRoom() }).catch((e: any) => message.error(e.response?.data?.message || '更新失败'))
+      }}>修改视频地址</Button>
       {room.videoUrl && (
         <div style={{ marginTop: 16 }}>
           <h4>视频预览</h4>
-          <video src={room.videoUrl} controls loop muted playsInline crossOrigin="anonymous" style={{ width: '100%', maxWidth: 480, borderRadius: 8, background: '#000' }} />
+          <video src={room.videoUrl} controls loop muted playsInline style={{ width: '100%', maxWidth: 480, borderRadius: 8, background: '#000' }} />
         </div>
       )}
     </div>
