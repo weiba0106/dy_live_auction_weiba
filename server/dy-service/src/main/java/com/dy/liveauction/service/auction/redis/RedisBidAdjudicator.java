@@ -4,11 +4,9 @@ import com.dy.liveauction.common.exception.BizException;
 import com.dy.liveauction.common.exception.ErrorCode;
 import com.dy.liveauction.dao.entity.AuctionItem;
 import lombok.RequiredArgsConstructor;
-import org.redisson.api.PendingResult;
 import org.redisson.api.RMap;
 import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RScript;
-import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
 import org.springframework.beans.factory.annotation.Value;
@@ -80,13 +78,24 @@ public class RedisBidAdjudicator {
             return 'OK'
             """;
 
+    /**
+     * 出价裁决脚本（原子执行）：
+     *   1. requestId 去重 → DUPLICATE 直接返回首次结果（幂等）
+     *   2. 报名白名单校验 → 状态校验（缺失/非 ACTIVE）
+     *   3. 到期校验 / 重复出价校验 / 封顶价校验 / 加价幅度校验
+     *   4. 剩余时间 ≤ delaySeconds 时顺延结束时间（防秒杀狙击）
+     *   5. 版本号 HINCRBY 递增，更新价格/出价人/排行榜
+     *   6. 达到封顶价直接成交（status=4）
+     *   7. 写入 RabbitMQ Outbox + requestId 去重表（TTL≥1天）
+     */
     private static final String BID_SCRIPT = """
             local stateKey = KEYS[1]
             local rankingKey = KEYS[2]
             local registrantsKey = KEYS[3]
-            local streamKey = KEYS[4]
-            local endZSetKey = KEYS[5]
-            local requestKey = KEYS[6]
+            local outboxPayloadsKey = KEYS[4]
+            local outboxPendingKey = KEYS[5]
+            local endZSetKey = KEYS[6]
+            local requestKey = KEYS[7]
 
             local itemId = ARGV[1]
             local userId = ARGV[2]
@@ -161,21 +170,32 @@ public class RedisBidAdjudicator {
                 redis.call('ZREM', endZSetKey, itemId)
             end
 
-            redis.call('XADD', streamKey, '*',
-                'event', 'BID_ACCEPTED',
-                'requestId', requestId,
-                'itemId', itemId,
-                'roomId', roomId,
-                'itemName', itemName,
-                'userId', userId,
-                'amountCents', tostring(amount),
-                'oldPriceCents', tostring(currentPrice),
-                'oldBidderId', oldBidder,
-                'bidCount', tostring(bidCount),
-                'actualEndTimeMs', tostring(newEndTime),
-                'delayed', tostring(delayed),
-                'sold', tostring(sold),
-                'version', tostring(version))
+            local eventId = itemId .. ':' .. requestId
+            local oldBidderJson = cjson.null
+            if oldBidder ~= '' then
+                oldBidderJson = tonumber(oldBidder)
+            end
+            local payload = cjson.encode({
+                schemaVersion = 1,
+                event = 'BID_ACCEPTED',
+                eventId = eventId,
+                requestId = requestId,
+                itemId = tonumber(itemId),
+                roomId = tonumber(roomId),
+                itemName = itemName,
+                userId = tonumber(userId),
+                amountCents = amount,
+                oldPriceCents = currentPrice,
+                oldBidderId = oldBidderJson,
+                bidCount = bidCount,
+                actualEndTimeMs = newEndTime,
+                delayed = delayed == 1,
+                sold = sold == 1,
+                version = version,
+                occurredAtMs = nowMs
+            })
+            redis.call('HSET', outboxPayloadsKey, eventId, payload)
+            redis.call('ZADD', outboxPendingKey, nowMs, eventId)
 
             local serialized = table.concat({
                 tostring(amount), tostring(currentPrice), oldBidder,
@@ -265,17 +285,26 @@ public class RedisBidAdjudicator {
                 stateKey(itemId), StringCodec.INSTANCE).isExists();
     }
 
-    public Backlog getBacklog(String group) {
-        RStream<String, String> accepted =
-                redissonClient.getStream(bidStreamKey(), StringCodec.INSTANCE);
-        PendingResult pendingInfo = accepted.getPendingInfo(group);
-        long pending = pendingInfo == null ? 0L : pendingInfo.getTotal();
-        long deadLetters = redissonClient
-                .getStream(deadLetterKey(), StringCodec.INSTANCE)
-                .size();
-        return new Backlog(pending, deadLetters);
+    /**
+     * 统计 RabbitMQ 发布前的 Outbox 积压（待发布 + 已租约领取）
+     *
+     * @return 积压统计
+     */
+    public Backlog getBacklog() {
+        long pending = redissonClient.getScoredSortedSet(
+                bidOutboxPendingKey(), StringCodec.INSTANCE).size();
+        long leased = redissonClient.getScoredSortedSet(
+                bidOutboxLeasesKey(), StringCodec.INSTANCE).size();
+        return new Backlog(pending + leased);
     }
 
+    /**
+     * 初始化拍品 Redis 状态（REPLACE_OPEN 模式，创建/开拍时调用）
+     *
+     * @param item          拍品实体（以其字段为状态源）
+     * @param registrantIds 已报名用户 ID 集合（可为空）
+     * @return true=初始化成功；false=Redis 已有终态或已存在被跳过
+     */
     public boolean initializeAuction(
             AuctionItem item, Collection<Long> registrantIds) {
         return initializeAuction(item, registrantIds, false);
@@ -390,6 +419,21 @@ public class RedisBidAdjudicator {
                 .remove(String.valueOf(itemId));
     }
 
+    /**
+     * 出价裁决入口：执行 BID_SCRIPT 原子裁决并解析结果
+     *
+     * 业务流程：
+     *   1. 金额转分，组装 KEYS/ARGV
+     *   2. EVAL 执行 Lua（幂等去重→报名→状态→规则→延时→成交判定→写 Outbox）
+     *   3. 解析返回码：OK/DUPLICATE 构造结果，其余拒绝码抛对应业务异常
+     *
+     * @param itemId    拍品ID
+     * @param userId    出价用户ID
+     * @param amount    出价金额（元）
+     * @param now       当前时间
+     * @param requestId 幂等请求号
+     * @return 裁决结果
+     */
     public RedisBidAdjudicationResult adjudicate(
             Long itemId, Long userId, BigDecimal amount, LocalDateTime now, String requestId) {
         long amountCents = toCents(amount);
@@ -401,7 +445,8 @@ public class RedisBidAdjudicator {
                         stateKey(itemId),
                         rankingKey(itemId),
                         registrantsKey(itemId),
-                        bidStreamKey(),
+                        bidOutboxPayloadsKey(),
+                        bidOutboxPendingKey(),
                         endZSetKey(),
                         requestKey(itemId)),
                 String.valueOf(itemId),
@@ -543,18 +588,28 @@ public class RedisBidAdjudicator {
         return KEY_PREFIX + itemId + ":requests";
     }
 
-    private static String bidStreamKey() {
-        return KEY_PREFIX + "bid:stream";
+    /** RabbitMQ Outbox 消息体 Hash Key */
+    public static String bidOutboxPayloadsKey() {
+        return KEY_PREFIX + "bid:outbox:payloads";
     }
 
-    private static String deadLetterKey() {
-        return KEY_PREFIX + "bid:dlq";
+    /** RabbitMQ Outbox 待发布 ZSet Key */
+    public static String bidOutboxPendingKey() {
+        return KEY_PREFIX + "bid:outbox:pending";
+    }
+
+    /** RabbitMQ Outbox 发布租约 ZSet Key */
+    public static String bidOutboxLeasesKey() {
+        return KEY_PREFIX + "bid:outbox:leases";
     }
 
     private static String endZSetKey() {
         return KEY_PREFIX + "end:zset";
     }
 
-    public record Backlog(long pendingCount, long deadLetterCount) {
+    /**
+     * RabbitMQ 发布前 Outbox 积压统计。
+     */
+    public record Backlog(long pendingCount) {
     }
 }

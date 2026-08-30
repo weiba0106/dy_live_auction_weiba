@@ -2,13 +2,13 @@
 
 ## 1. 验收边界
 
-本清单覆盖：创建竞品预热、报名与 10% 保证金冻结、Redis Lua 出价裁决、Redis Stream 异步落库、成交结算、15 分钟支付截止、3 分钟保护期、超时罚没和迟到成功退款。
+本清单覆盖：创建竞品预热、报名与 10% 保证金冻结、Redis Lua 出价裁决、RabbitMQ 异步落库、成交结算、15 分钟支付截止、3 分钟保护期、超时罚没和迟到成功退款。
 
 权威边界：
 
 - Redis 是竞拍进行期价格、最高出价人、结束时间和版本的实时权威；不可用时拒绝出价，不回退 MySQL。
 - MySQL 是报名、余额/冻结余额、资金流水、订单和支付流水的持久权威。
-- Lua 接受出价后立即响应；MySQL 落库失败不撤销已接受结果，由 Stream pending 重试与恢复任务处理。
+- Lua 接受出价后立即响应；MySQL 落库失败不撤销已接受结果，由 RabbitMQ 延迟重试队列处理，达到投递上限后进入 DLQ。
 
 ## 2. 部署前检查
 
@@ -54,8 +54,9 @@ auction:{auction}:{itemId}:registrants
 auction:{auction}:{itemId}:ranking
 auction:{auction}:{itemId}:requests
 auction:{auction}:end:zset
-auction:{auction}:bid:stream
-auction:{auction}:bid:dlq
+auction:{auction}:bid:outbox:payloads
+auction:{auction}:bid:outbox:pending
+auction:{auction}:bid:outbox:leases
 order:pay:timeout:zset
 order:pay:confirm:zset
 ```
@@ -67,8 +68,8 @@ order:pay:confirm:zset
 以无凭据模板 `server/dy-api/src/main/resources/application-example.yml` 为准：
 
 - `auction.bid.redis-lua-enabled=true`。
-- Stream 默认组 `auction-bid-persistence`。
-- `pending-idle-ms=30000`，`max-deliveries=5`。
+- `auction.bid.transport=rabbitmq`，并通过环境变量提供 `RABBITMQ_PASSWORD`。
+- Publisher Confirm、mandatory return、持久化消息和手动 ACK 均已启用；最多投递 5 次。
 - 支付截止 15 分钟，保护期 3 分钟。
 - 演示环境可临时启用 `auction.payment.simulation-control-enabled=true`；生产必须为 `false`。
 
@@ -104,7 +105,7 @@ Content-Type: application/json
 }
 ```
 
-客户端重试同一次操作必须复用 `requestId`。预期：未报名拒绝；合法出价由 Lua 原子接受并立即响应；同一 `requestId` 返回原裁决且 Stream 只新增一条；结束后拒绝新出价。
+客户端重试同一次操作必须复用 `requestId`。预期：未报名拒绝；合法出价由 Lua 原子接受并立即响应；同一 `requestId` 返回原裁决且 Outbox/RabbitMQ 业务事件保持幂等；结束后拒绝新出价。
 
 WebSocket 出价也必须携带相同的 `amount` 与 `requestId` 字段，并走同一个服务入口。
 
@@ -140,9 +141,9 @@ CLOSED + 迟到成功 -> REFUNDING -> REFUNDED
 3. A 重复报名；确认余额、冻结余额和流水不再变化。
 4. 商家开始竞拍；确认报名关闭，Redis registrants 包含 A、B。零报名竞品仍可开始，但管理端必须显示警告并二次确认。
 5. 未报名 C 通过 HTTP 和 WebSocket 出价；均应拒绝。
-6. A 使用唯一 `requestId` 合法出价；立即收到接受结果。使用相同 `requestId` 和不同金额重试；应返回第一次结果且 Stream 仅一条。
+6. A 使用唯一 `requestId` 合法出价；立即收到接受结果。使用相同 `requestId` 和不同金额重试；应返回第一次结果且同一事件只生成一个 Outbox 记录。
 7. B 更高价出价；检查价格、最高出价人、排行、`bidCount`、`version` 单调增加。
-8. 等待 Stream 消费；MySQL 每个 `requestId` 只有一条 bid，竞品快照版本不倒退。
+8. 等待 RabbitMQ 消费；MySQL 每个 `requestId` 只有一条 bid，竞品快照版本不倒退。
 9. 让竞拍结束；未中标者保证金释放，赢家保证金保留，订单 `payable_amount = final_price - deposit_amount`。
 10. 路径一：默认模拟成功；订单变 `PAID`，尾款扣减、冻结保证金清零、报名变 `OFFSET`，资金动作只执行一次。
 11. 路径二：`PROCESSING` 直到 15 分钟；订单进入 `PAY_CONFIRMING`，3 分钟保护期内改为 `SUCCESS` 应支付成功。
@@ -151,19 +152,19 @@ CLOSED + 迟到成功 -> REFUNDING -> REFUNDED
 14. 并发触发支付成功和保护期关闭；最终只能是 `PAID` 或 `CLOSED`，`DEPOSIT_OFFSET` 与 `DEPOSIT_FORFEIT` 只能出现一个。
 15. 商家取消待开始/进行中竞拍；所有应退保证金释放，Redis 终态不能被 after-commit 预热重新激活。
 
-## 5. Stream、Pending 与 DLQ
+## 5. RabbitMQ、重试与 DLQ
 
-```bash
-redis-cli XINFO GROUPS 'auction:{auction}:bid:stream'
-redis-cli XPENDING 'auction:{auction}:bid:stream' auction-bid-persistence
-redis-cli XINFO CONSUMERS 'auction:{auction}:bid:stream' auction-bid-persistence
-redis-cli XRANGE 'auction:{auction}:bid:dlq' - +
+```text
+主队列：auction.bid.persistence.queue
+重试队列：auction.bid.retry.1s.queue / 5s / 30s / 120s
+死信队列：auction.bid.dlq
 ```
 
-- 成功持久化后才 ACK。
-- 失败消息留在 pending，空闲 30 秒后可被其他消费者认领。
-- 第 5 次失败原子写入 DLQ 并 ACK 原消息；DLQ 保留原事件和真实失败原因。
-- 启动恢复日志应报告恢复竞品/报名数、失败项、pending 和 DLQ 数量。
+- 消息和队列均为持久化；发布端收到 correlated Publisher Confirm ACK 后才删除 Redis Outbox。
+- 消费成功持久化后才手动 ACK；失败消息经确认发布到延迟重试队列后，才 ACK 原消息。
+- 初次投递加 4 次延迟重试仍失败时，经确认发布到 DLQ 后 ACK 原消息；DLQ 保留原事件及失败诊断头。
+- 重试或 DLQ 发布失败时 NACK 并重新入主队列，避免确认原消息造成丢失。
+- 启动恢复日志应报告恢复竞品/报名数、失败项和 RabbitMQ 发布前 Outbox 积压。
 
 ## 6. 自动化验证命令
 
@@ -190,7 +191,9 @@ mvn -f server/pom.xml -pl dy-service -am -DfailIfNoTests=false `
   '-Dredis.it.database=15' test
 ```
 
-如需密码再加 `-Dredis.it.password=...`。该测试会删除隔离 DB 中共享的竞拍 Stream/ZSet key；严禁指向开发、测试共享或生产 Redis DB。
+如需密码再加 `-Dredis.it.password=...`。该测试会删除隔离 DB 中共享的竞拍 Outbox/ZSet key；严禁指向开发、测试共享或生产 Redis DB。
+
+RabbitMQ 单元测试会验证拓扑、Confirm、持久化属性、手动 ACK、重试和 DLQ 路由。连接真实 Broker 的端到端验收会声明队列并投递测试消息，只能在获批的隔离 vhost 中执行。
 
 `PaymentRaceIT` 是可执行的服务级并发合同：真实运行 `PaymentServiceImpl` 和 `DepositSettlementServiceImpl`，以线程安全内存替身模拟 MySQL 的订单、报名、余额和唯一流水约束。它直接断言只产生一条 `DEPOSIT_OFFSET` 或 `DEPOSIT_FORFEIT` 终态流水，但不等价于真实 Spring 事务/MySQL 隔离级别集成测试。
 

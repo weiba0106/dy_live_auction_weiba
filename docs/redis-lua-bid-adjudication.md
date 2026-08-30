@@ -14,7 +14,7 @@
   - 结束前 `delaySeconds` 内出价会自动延时。
   - 达到封顶价会把 Redis 状态原子改为已成交。
 - Lua 使用“分”为单位比较金额，避免浮点精度误差。
-- Lua 成功后会写入 Redis Stream：`auction:bid:stream`，作为后续异步落库/补偿的事件来源。
+- Lua 成功后会把事件原子写入 Redis Outbox；中继在收到 RabbitMQ Publisher Confirm 后才删除 Outbox 记录，作为跨 Redis/RabbitMQ 的可靠交接。
 - Java 侧保留 MySQL 同步写账本：
   - 冻结新最高出价金额。
   - 释放被超越用户冻结金额。
@@ -36,16 +36,18 @@ auction:
 auction:{itemId}:state        Hash，拍品实时状态
 auction:{itemId}:ranking      ZSet，实时排行榜
 auction:{itemId}:bidders      Set，参与用户
-auction:bid:stream            Stream，成功出价事件
+auction:bid:outbox:payloads   Hash，待发布 RabbitMQ 的消息体
+auction:bid:outbox:pending    ZSet，待发布消息索引
+auction:bid:outbox:leases     ZSet，发布中消息租约
 auction:end:zset              ZSet，按实际结束时间排序的拍品
 ```
 
 ## 后续建议
 
-当前分支已经把裁决放到 Redis Lua，但 MySQL 账本仍同步写入。真实大促形态建议继续补：
+当前实现已经把裁决放到 Redis Lua，并通过 RabbitMQ 异步写入 MySQL。后续建议继续补：
 
-- `auction:bid:stream` 消费者，支持失败重试和 Pending 事件恢复。
-- 出价事件幂等字段，如 `bids.request_id` 或 `bids.redis_version`。
+- RabbitMQ 集群、镜像/仲裁队列与生产环境容量规划。
+- Redis Outbox、RabbitMQ 主队列/重试队列/DLQ 的统一监控与告警。
 - Redis 与 MySQL 定时对账任务。
 - 基于 `auction:end:zset` 的 Lua 原子结束任务。
 - STOMP 握手阶段 JWT 鉴权，完整启用 WebSocket 出价。

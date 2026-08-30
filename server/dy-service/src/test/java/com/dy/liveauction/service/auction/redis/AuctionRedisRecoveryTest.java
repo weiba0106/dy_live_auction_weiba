@@ -22,7 +22,7 @@ class AuctionRedisRecoveryTest {
             mock(AuctionRegistrationService.class);
     private final RedisBidAdjudicator redis = mock(RedisBidAdjudicator.class);
     private final AuctionRedisRecovery recovery = new AuctionRedisRecovery(
-            itemMapper, registrations, redis, "auction-bid-persistence");
+            itemMapper, registrations, redis);
 
     @Test
     void restoresMissingOpenStateWithFrozenRegistrantsAndReportsBacklog() {
@@ -32,13 +32,13 @@ class AuctionRedisRecoveryTest {
         when(registrations.listFrozenUserIds(7L)).thenReturn(List.of(9L, 10L));
         when(redis.initializeAuctionIfMissing(active, List.of(9L, 10L)))
                 .thenReturn(true);
-        when(redis.getBacklog("auction-bid-persistence"))
-                .thenReturn(new RedisBidAdjudicator.Backlog(3L, 2L));
+        when(redis.getBacklog())
+                .thenReturn(new RedisBidAdjudicator.Backlog(3L));
 
         AuctionRedisRecovery.RecoverySummary summary = recovery.recover();
 
         assertThat(summary).isEqualTo(
-                new AuctionRedisRecovery.RecoverySummary(1, 2, 0, 3L, 2L));
+                new AuctionRedisRecovery.RecoverySummary(1, 2, 0, 3L));
         verify(redis).initializeAuctionIfMissing(active, List.of(9L, 10L));
     }
 
@@ -47,8 +47,8 @@ class AuctionRedisRecoveryTest {
         AuctionItem active = activeItem(7L);
         when(itemMapper.selectOpenAuctions()).thenReturn(List.of(active));
         when(redis.hasState(7L)).thenReturn(true);
-        when(redis.getBacklog("auction-bid-persistence"))
-                .thenReturn(new RedisBidAdjudicator.Backlog(0L, 0L));
+        when(redis.getBacklog())
+                .thenReturn(new RedisBidAdjudicator.Backlog(0L));
 
         AuctionRedisRecovery.RecoverySummary summary = recovery.recover();
 
@@ -66,8 +66,8 @@ class AuctionRedisRecoveryTest {
         when(registrations.listFrozenUserIds(7L)).thenReturn(List.of(9L));
         when(redis.initializeAuctionIfMissing(active, List.of(9L)))
                 .thenReturn(false);
-        when(redis.getBacklog("auction-bid-persistence"))
-                .thenReturn(new RedisBidAdjudicator.Backlog(0L, 0L));
+        when(redis.getBacklog())
+                .thenReturn(new RedisBidAdjudicator.Backlog(0L));
 
         AuctionRedisRecovery.RecoverySummary summary = recovery.recover();
 
@@ -88,13 +88,13 @@ class AuctionRedisRecoveryTest {
         when(registrations.listFrozenUserIds(8L)).thenReturn(List.of(10L));
         when(redis.initializeAuctionIfMissing(healthy, List.of(10L)))
                 .thenReturn(true);
-        when(redis.getBacklog("auction-bid-persistence"))
-                .thenReturn(new RedisBidAdjudicator.Backlog(0L, 0L));
+        when(redis.getBacklog())
+                .thenReturn(new RedisBidAdjudicator.Backlog(0L));
 
         AuctionRedisRecovery.RecoverySummary summary = recovery.recover();
 
         assertThat(summary).isEqualTo(
-                new AuctionRedisRecovery.RecoverySummary(1, 1, 1, 0L, 0L));
+                new AuctionRedisRecovery.RecoverySummary(1, 1, 1, 0L));
         verify(redis).initializeAuctionIfMissing(healthy, List.of(10L));
     }
 
@@ -106,13 +106,13 @@ class AuctionRedisRecoveryTest {
         when(registrations.listFrozenUserIds(7L)).thenReturn(List.of(9L));
         when(redis.initializeAuctionIfMissing(active, List.of(9L)))
                 .thenReturn(true);
-        when(redis.getBacklog("auction-bid-persistence"))
+        when(redis.getBacklog())
                 .thenThrow(new IllegalStateException("group unavailable"));
 
         AuctionRedisRecovery.RecoverySummary summary = recovery.recover();
 
         assertThat(summary).isEqualTo(
-                new AuctionRedisRecovery.RecoverySummary(1, 1, 0, -1L, -1L));
+                new AuctionRedisRecovery.RecoverySummary(1, 1, 0, -1L));
     }
 
     private AuctionItem activeItem(Long id) {

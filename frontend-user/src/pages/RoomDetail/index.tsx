@@ -667,7 +667,7 @@ export default function RoomDetailPage() {
               size="large"
             />
             <div className="bid-dialog__note">
-              裁决成功后价格会立即更新，出价记录将由 Redis Stream 异步落库。
+              裁决成功后价格会立即更新，出价记录将由 RabbitMQ 可靠异步落库。
             </div>
             <Button
               type="primary"

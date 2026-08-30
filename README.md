@@ -1,12 +1,12 @@
 # 直播竞拍全栈系统（dy_live_auction）
 
-一个面向直播场景的实时竞拍系统：主播创建直播间和拍品，买家报名并冻结保证金，竞拍请求由 Redis Lua 原子裁决，结果通过 Redis Stream 异步落库，并通过 STOMP/WebSocket 推送实时状态。
+一个面向直播场景的实时竞拍系统：主播创建直播间和拍品，买家报名并冻结保证金，竞拍请求由 Redis Lua 原子裁决，结果通过 RabbitMQ 异步落库，并通过 STOMP/WebSocket 推送实时状态。
 
 ## 1. 功能概览
 
 - 主播端：直播间、拍品、竞拍规则、开始/取消竞拍、订单查看。
 - 用户端：直播间浏览、报名、实时出价、竞价排名、订单支付。
-- 交易链路：报名冻结 10% 保证金、Redis 原子出价、Stream 异步持久化、延时竞拍、封顶价自动成交。
+- 交易链路：报名冻结 10% 保证金、Redis 原子出价、RabbitMQ 异步持久化、延时竞拍、封顶价自动成交。
 - 支持 REST API 和 /ws SockJS/STOMP WebSocket。
 
 ## 2. 技术栈与版本
@@ -17,6 +17,7 @@
 | ORM | MyBatis-Plus 3.5.5 |
 | 数据库 | MySQL 8.0 |
 | 缓存/锁 | Redis 7（Redis 6.2+ 也可）、Redisson 3.23.5 |
+| 消息队列 | RabbitMQ、Publisher Confirm、持久化队列、手动 ACK、重试与 DLQ |
 | 实时通信 | Spring WebSocket、STOMP、SockJS |
 | 鉴权 | JWT（Authorization: Bearer token） |
 | 前端 | React 19、TypeScript 6、Vite 8、Ant Design 6、Zustand |
@@ -44,19 +45,25 @@ SPRING_DATASOURCE_PASSWORD='change-this-password'
 REDIS_SDK_CONFIG_HOST=redis
 REDIS_SDK_CONFIG_PORT=6379
 REDIS_SDK_CONFIG_PASSWORD='change-this-password'
+RABBITMQ_HOST=124.222.245.166
+RABBITMQ_PORT=5672
+RABBITMQ_USERNAME=admin
+RABBITMQ_PASSWORD='change-this-password'
+RABBITMQ_VHOST=/
 AUCTION_BID_REDIS_LUA_ENABLED=true
 AUCTION_PAYMENT_SIMULATION_CONTROL_ENABLED=false
 ```
 
-JWT 密钥在进程启动时随机生成，重启后旧 Token 会失效；压测期间不要重启后端。Redis Stream 持久化消费者默认使用组 auction-bid-persistence，单个热点竞拍的低价、竞拍结束等业务拒绝属于正常业务结果，不应直接当成系统错误。
+JWT 密钥在进程启动时随机生成，重启后旧 Token 会失效；压测期间不要重启后端。RabbitMQ 出价事件使用持久化主队列、手动 ACK 和最多 5 次投递，最终失败进入 `auction.bid.dlq`。单个热点竞拍的低价、竞拍结束等业务拒绝属于正常业务结果，不应直接当成系统错误。
 
 ## 5. 本地启动
 
-### 5.1 初始化 MySQL 和 Redis
+### 5.1 初始化 MySQL、Redis 和 RabbitMQ
 
 ```bash
 mysql -u root -p < docs/init.sql
 redis-server --appendonly yes --appendfsync everysec
+export RABBITMQ_PASSWORD='your-rabbitmq-password'
 ```
 
 ### 5.2 启动后端
@@ -89,7 +96,7 @@ npm run dev
 
 ## 6. Ubuntu 服务器快速部署（压测推荐）
 
-Ubuntu 服务器运行后端、MySQL 和 Redis，本机 Windows 只运行压测客户端。MySQL/Redis 不映射公网端口，只开放后端压测端口。
+Ubuntu 服务器运行后端、MySQL 和 Redis，并连接外部 RabbitMQ；本机 Windows 只运行压测客户端。MySQL/Redis 不映射公网端口，只开放后端压测端口。
 
 部署文件位于 deploy/：
 
@@ -134,7 +141,7 @@ cd /opt/dy-live-auction
 ```bash
 cp deploy/.env.perf.example deploy/.env.perf
 chmod 600 deploy/.env.perf
-vi deploy/.env.perf                 # 修改数据库、Redis 密码和对外端口
+vi deploy/.env.perf                 # 修改数据库、Redis、RabbitMQ 密码和对外端口
 
 docker compose --env-file deploy/.env.perf \
   -f deploy/compose.perf.yml up -d --build
@@ -165,7 +172,7 @@ sudo ufw allow 8080/tcp
 sudo ufw enable
 ```
 
-压测时同时观察 docker stats、docker compose ... logs、MySQL 慢查询和 Redis 内存/Stream 长度。服务器内存不足时，优先降低压测并发和 Redis Stream 保留长度，不要把 MySQL/Redis 端口暴露到公网。
+压测时同时观察 docker stats、后端日志、MySQL 慢查询、Redis Outbox 积压、RabbitMQ 主队列/重试队列/DLQ 深度和消费者 ACK 速率。不要把 MySQL/Redis 端口暴露到公网。
 
 ## 7. API 与压测入口
 
@@ -206,7 +213,7 @@ sudo ufw enable
 1. 先用 1 个用户验证注册、登录、报名、出价和支付完整链路。
 2. 只压 /api/health 和查询接口，确认服务器网络/网关基线。
 3. 再压单个热点拍品的出价，阶段建议 10 -> 50 -> 100 -> 200 VUs，每阶段至少 2～5 分钟。
-4. 最后增加多个拍品/房间，观察数据库连接池、Redis CPU、Stream 积压和落库延迟。
+4. 最后增加多个拍品/房间，观察数据库连接池、Redis CPU、RabbitMQ 队列积压和落库延迟。
 
 PowerShell 示例：
 
@@ -215,7 +222,7 @@ k6 run -e BASE_URL=http://SERVER_IP:8080 --vus 50 --duration 2m .\loadtest\your-
 k6 run -e BASE_URL=http://SERVER_IP:8080 --out json=.\result.json .\loadtest\your-script.js
 ```
 
-不要只看 HTTP 状态码：全局异常处理会把部分业务异常包装成 HTTP 400，应同时检查响应体 code。低于当前价、重复请求、竞拍已结束等是预期业务拒绝；Redis 不可用、Stream DLQ 增长、5xx、超时和数据未落库才是系统问题。
+不要只看 HTTP 状态码：全局异常处理会把部分业务异常包装成 HTTP 400，应同时检查响应体 code。低于当前价、重复请求、竞拍已结束等是预期业务拒绝；Redis/RabbitMQ 不可用、`auction.bid.dlq` 增长、5xx、超时和数据未落库才是系统问题。
 
 ## 8. 开发验证
 

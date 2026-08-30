@@ -5,11 +5,9 @@ import com.dy.liveauction.dao.entity.AuctionItem;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.redisson.api.PendingResult;
 import org.redisson.api.RMap;
 import org.redisson.api.RScoredSortedSet;
 import org.redisson.api.RScript;
-import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
 import org.redisson.client.codec.StringCodec;
 
@@ -144,26 +142,23 @@ class RedisBidAdjudicatorTest {
     }
 
     @Test
-    void backlogReportsConsumerGroupPendingAndDeadLetterStreamLengths() {
-        RStream<String, String> accepted = mock(RStream.class);
-        RStream<String, String> deadLetters = mock(RStream.class);
-        PendingResult pending = new PendingResult(
-                3L, null, null, java.util.Map.of("consumer-1", 3L));
-        doReturn(accepted).when(redissonClient).getStream(
-                "auction:{auction}:bid:stream", StringCodec.INSTANCE);
-        doReturn(deadLetters).when(redissonClient).getStream(
-                "auction:{auction}:bid:dlq", StringCodec.INSTANCE);
-        when(accepted.getPendingInfo("auction-bid-persistence"))
-                .thenReturn(pending);
-        when(deadLetters.size()).thenReturn(2L);
+    void backlogReportsPendingAndLeasedRabbitOutboxRecords() {
+        RScoredSortedSet<String> pending = mock(RScoredSortedSet.class);
+        RScoredSortedSet<String> leases = mock(RScoredSortedSet.class);
+        doReturn(pending).when(redissonClient).getScoredSortedSet(
+                "auction:{auction}:bid:outbox:pending", StringCodec.INSTANCE);
+        doReturn(leases).when(redissonClient).getScoredSortedSet(
+                "auction:{auction}:bid:outbox:leases", StringCodec.INSTANCE);
+        when(pending.size()).thenReturn(3);
+        when(leases.size()).thenReturn(2);
 
-        assertThat(adjudicator.getBacklog("auction-bid-persistence"))
-                .isEqualTo(new RedisBidAdjudicator.Backlog(3L, 2L));
+        assertThat(adjudicator.getBacklog())
+                .isEqualTo(new RedisBidAdjudicator.Backlog(5L));
     }
 
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
-    void acceptedBidUsesSixSameSlotKeysAndBusinessArguments() {
+    void acceptedBidUsesAtomicOutboxKeysInsteadOfTheStreamKey() {
         LocalDateTime now = LocalDateTime.of(2026, 7, 26, 19, 30);
         long endTimeMs = now.plusMinutes(5).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
         doReturn(List.of("OK", "85000|80000||3|" + endTimeMs + "|0|0|4|5|Camera"))
@@ -190,7 +185,8 @@ class RedisBidAdjudicatorTest {
                 "auction:{auction}:7:state",
                 "auction:{auction}:7:ranking",
                 "auction:{auction}:7:registrants",
-                "auction:{auction}:bid:stream",
+                "auction:{auction}:bid:outbox:payloads",
+                "auction:{auction}:bid:outbox:pending",
                 "auction:{auction}:end:zset",
                 "auction:{auction}:7:requests");
     }
