@@ -1,0 +1,57 @@
+.merchant-login-page {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(circle at 75% 12%, rgba(217, 181, 111, 0.2), transparent 24rem),
+    linear-gradient(135deg, #f6f1e7, #eeebe3);
+}
+
+.merchant-login-card {
+  width: min(420px, 100%);
+  padding: 38px 36px 34px;
+  border: 1px solid #ded6c9;
+  border-radius: 22px;
+  background: rgba(255, 254, 250, 0.94);
+  box-shadow: 0 24px 70px rgba(24, 47, 62, 0.12);
+}
+
+.merchant-login-brand {
+  margin-bottom: 26px;
+  text-align: center;
+}
+
+.merchant-login-brand > span {
+  display: grid;
+  width: 54px;
+  height: 54px;
+  margin: 0 auto 14px;
+  place-items: center;
+  border: 1px solid rgba(217, 181, 111, 0.4);
+  border-radius: 50%;
+  color: #d5b16c;
+  background: linear-gradient(145deg, #173b52, #0d293f);
+  font-size: 22px;
+}
+
+.merchant-login-brand h1 {
+  margin: 0;
+  color: #153046;
+  font-family: Georgia, 'Songti SC', serif;
+  font-size: 24px;
+}
+
+.merchant-login-brand p {
+  margin: 6px 0 0;
+  color: #7c878e;
+  font-size: 13px;
+}
+
+.merchant-login-card .ant-btn-primary {
+  height: 44px;
+  border-radius: 11px;
+  background: #28745a;
+  box-shadow: none;
+  font-weight: 650;
+}

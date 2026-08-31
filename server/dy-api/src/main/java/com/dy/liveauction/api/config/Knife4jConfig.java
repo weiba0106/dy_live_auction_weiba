@@ -12,6 +12,11 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class Knife4jConfig {
 
+    /**
+     * OpenAPI 元信息，供 Knife4j 文档页展示标题/版本/描述
+     *
+     * @return OpenAPI 配置对象
+     */
     @Bean
     public OpenAPI apiInfo() {
         return new OpenAPI()

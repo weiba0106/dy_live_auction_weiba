@@ -22,6 +22,16 @@ public class CacheService {
 
     private final RedissonClient redissonClient;
 
+    /**
+     * Cache-Aside 读取：命中直接返回；miss/Redis 异常回源 DB 并回填缓存
+     *
+     * @param key      缓存键
+     * @param type     值类型（Redisson 序列化用）
+     * @param ttl      回填 TTL
+     * @param dbLoader DB 回源函数
+     * @param <T>      值类型
+     * @return 数据（DB 为 null 时不回填缓存）
+     */
     @SuppressWarnings("unchecked")
     public <T> T getOrLoad(String key, Class<T> type, Duration ttl, Supplier<T> dbLoader) {
         try {
@@ -43,6 +53,11 @@ public class CacheService {
         return data;
     }
 
+    /**
+     * 删除单个缓存键，失败仅记日志不影响主流程
+     *
+     * @param key 缓存键
+     */
     public void invalidate(String key) {
         try {
             redissonClient.getBucket(key).delete();
@@ -51,6 +66,11 @@ public class CacheService {
         }
     }
 
+    /**
+     * 按前缀批量删除缓存（模式匹配），失败仅记日志
+     *
+     * @param prefix 键前缀
+     */
     public void invalidatePrefix(String prefix) {
         try {
             redissonClient.getKeys().deleteByPattern(prefix + "*");

@@ -29,13 +29,31 @@ export interface AuctionItem {
   durationMinutes: number
   delaySeconds: number
   currentPrice: number
-  currentBidderName: string
+  currentBidderId: number | null
+  currentBidderName: string | null
+  winnerId: number | null
+  winnerName: string | null
   bidCount: number
-  startTime: string
-  plannedEndTime: string
-  actualEndTime: string
+  startTime: string | null
+  plannedEndTime: string | null
+  actualEndTime: string | null
   status: number
   statusDesc: string
+  depositRate: number
+  depositAmount: number
+  registrationCount: number
+  redisVersion: number
+}
+
+export interface AuctionFormValues {
+  name: string
+  description?: string
+  images?: string
+  startPrice: number
+  incrementAmount: number
+  maxPrice?: number | null
+  durationMinutes: number
+  delaySeconds: number
 }
 
 export interface LiveRoom {
@@ -48,15 +66,29 @@ export interface LiveRoom {
   notice: string
 }
 
+export interface RoomCreateValues {
+  title: string
+  coverImage?: string
+  videoUrl?: string
+  notice?: string
+}
+
 export interface Order {
   id: number
   itemId: number
   buyerId: number
   sellerId: number
   finalPrice: number
+  depositAmount: number
+  payableAmount: number
   status: number
+  payDeadline: string | null
+  protectUntil: string | null
   paidAt: string | null
+  closedAt: string | null
   createdAt: string
+  updatedAt: string
+  version: number
 }
 
 export const AuctionStatusMap: Record<number, { text: string; color: string }> = {

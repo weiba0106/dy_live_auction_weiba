@@ -20,6 +20,14 @@ public class NotificationListener {
     private final NotificationService notificationService;
     private final AuctionItemMapper auctionItemMapper;
 
+    /**
+     * 监听竞拍状态变更事件，终态时自动落库站内通知：
+     *   - 4 成交：中标人 + 全部出价人通知
+     *   - 3 流拍：全部出价人收到结束通知
+     *   - 5 取消：全部出价人收到取消通知
+     *
+     * @param event 状态变更事件
+     */
     @EventListener
     public void onAuctionEnd(AuctionStatusChangeEvent event) {
         if (event.getNewStatus() == 4 || event.getNewStatus() == 3) {

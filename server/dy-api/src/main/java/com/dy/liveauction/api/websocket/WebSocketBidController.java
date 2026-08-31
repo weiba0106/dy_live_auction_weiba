@@ -1,5 +1,7 @@
 package com.dy.liveauction.api.websocket;
 
+import com.dy.liveauction.common.exception.BizException;
+import com.dy.liveauction.common.exception.ErrorCode;
 import com.dy.liveauction.service.auction.AuctionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -8,15 +10,14 @@ import org.springframework.messaging.handler.annotation.Payload;
 import org.springframework.stereotype.Controller;
 
 import java.math.BigDecimal;
+import java.security.Principal;
 import java.util.Map;
 
 /**
- * WebSocket 出价接口 —— 接收用户通过 STOMP 发送的出价请求
+ * WebSocket 出价控制器 — STOMP 出价通道（客户端发送到 /app/bid）
  *
- * 前端发送:
- *   stompClient.send("/app/bid", {}, JSON.stringify({itemId:10, amount:200}))
- *
- * 与 REST 接口 POST /api/auction/{id}/bid 功能等价，双通道并存
+ * 身份来源：StompJwtChannelInterceptor 在 CONNECT 时写入的 Principal，
+ * 未认证的会话 principal 为 null，直接拒绝出价
  */
 @Slf4j
 @Controller
@@ -25,13 +26,25 @@ public class WebSocketBidController {
 
     private final AuctionService auctionService;
 
+    /**
+     * 处理 WS 出价消息：payload 需携带 itemId/amount/requestId，
+     * 复用与 REST 出价完全相同的 placeBid 链路（幂等/裁决/广播一致）
+     *
+     * @param payload   出价消息体
+     * @param principal 会话身份（userId 字符串），未认证时为 null
+     * @throws BizException 未登录或出价校验失败时抛出
+     */
     @MessageMapping("/bid")
-    public void handleBid(@Payload Map<String, Object> payload) {
-        Long itemId = Long.valueOf(payload.get("itemId").toString());
-        Long userId = Long.valueOf(payload.get("userId").toString());
-        BigDecimal amount = new BigDecimal(payload.get("amount").toString());
+    public void handleBid(@Payload Map<String, Object> payload, Principal principal) {
+        if (principal == null) throw new BizException(ErrorCode.UNAUTHORIZED);
 
-        log.info("WS 出价: itemId={}, userId={}, amount={}", itemId, userId, amount);
-        auctionService.placeBid(itemId, userId, amount);
+        Long itemId = Long.valueOf(payload.get("itemId").toString());
+        Long userId = Long.valueOf(principal.getName());
+        BigDecimal amount = new BigDecimal(payload.get("amount").toString());
+        String requestId = payload.get("requestId") == null ? null : payload.get("requestId").toString();
+
+        log.info("WS 出价: itemId={}, userId={}, amount={}, requestId={}",
+                itemId, userId, amount, requestId);
+        auctionService.placeBid(itemId, userId, amount, requestId);
     }
 }

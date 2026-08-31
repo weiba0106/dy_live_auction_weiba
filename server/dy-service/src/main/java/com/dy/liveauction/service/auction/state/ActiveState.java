@@ -13,6 +13,13 @@ public class ActiveState implements AuctionState {
 
     static final ActiveState INSTANCE = new ActiveState();
 
+    /**
+     * 取消竞拍：记录取消原因，置为 CANCELLED
+     *
+     * @param item   拍品实体
+     * @param reason 取消原因
+     * @return 下一状态 CancelledState
+     */
     @Override
     public AuctionState cancel(AuctionItem item, String reason) {
         item.setCancelReason(reason);
@@ -20,6 +27,12 @@ public class ActiveState implements AuctionState {
         return CancelledState.INSTANCE;
     }
 
+    /**
+     * 结束竞拍：有最高出价人→SOLD（记录中标人），无人出价→ENDED（流拍）
+     *
+     * @param item 拍品实体
+     * @return 下一状态 SoldState 或 EndedState
+     */
     @Override
     public AuctionState end(AuctionItem item) {
         if (item.getCurrentBidderId() != null && item.getCurrentBidderId() > 0) {

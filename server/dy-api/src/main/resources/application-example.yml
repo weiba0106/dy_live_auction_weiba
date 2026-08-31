@@ -1,0 +1,39 @@
+auction:
+  payment:
+    deadline-minutes: 15
+    protection-minutes: 3
+    simulation-control-enabled: true # Set false outside the demo environment.
+    scheduler-batch-size: 100
+    scheduler-interval-ms: 60000
+    recovery-interval-ms: 60000
+  bid:
+    redis-lua-enabled: true
+    transport: rabbitmq
+    rabbit:
+      confirm-timeout-ms: 5000
+      outbox:
+        poll-interval-ms: 100
+        lease-ms: 30000
+        retry-delay-ms: 5000
+        batch-size: 50
+
+spring:
+  rabbitmq:
+    host: ${RABBITMQ_HOST:124.222.245.166}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:admin}
+    password: ${RABBITMQ_PASSWORD:}
+    virtual-host: ${RABBITMQ_VHOST:/}
+    connection-timeout: 5000
+    requested-heartbeat: 30
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        acknowledge-mode: manual
+        default-requeue-rejected: false
+        prefetch: 20
+        concurrency: 2
+        max-concurrency: 4
