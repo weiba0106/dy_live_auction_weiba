@@ -23,7 +23,10 @@ public class AuctionStateMachine {
     );
 
     /**
-     * 根据 code 解析状态对象
+     * 根据 code 解析状态对象，未知状态码直接抛异常
+     *
+     * @param statusCode 数据库状态码（1-5）
+     * @return 对应的无状态单例对象
      */
     public static AuctionState resolve(int statusCode) {
         AuctionState state = STATE_MAP.get(statusCode);
@@ -34,7 +37,9 @@ public class AuctionStateMachine {
     }
 
     /**
-     * 开始竞拍
+     * 开始竞拍：解析当前状态后委托执行，并回写 item 字段
+     *
+     * @param item 拍品实体（方法内会修改其 startTime/status 等字段）
      */
     public void start(AuctionItem item) {
         AuctionState current = resolve(item.getStatus());
@@ -43,7 +48,10 @@ public class AuctionStateMachine {
     }
 
     /**
-     * 取消竞拍
+     * 取消竞拍：解析当前状态后委托执行，非法状态抛 IllegalStateException
+     *
+     * @param item   拍品实体
+     * @param reason 取消原因
      */
     public void cancel(AuctionItem item, String reason) {
         AuctionState current = resolve(item.getStatus());
@@ -53,7 +61,9 @@ public class AuctionStateMachine {
     }
 
     /**
-     * 结束竞拍
+     * 结束竞拍：有人出价→SOLD，无人出价→ENDED（流拍）
+     *
+     * @param item 拍品实体
      */
     public void end(AuctionItem item) {
         AuctionState current = resolve(item.getStatus());
@@ -64,6 +74,9 @@ public class AuctionStateMachine {
 
     /**
      * 判断是否可出价（只有 ACTIVE 状态可出价）
+     *
+     * @param item 拍品实体
+     * @return true=可出价
      */
     public boolean canBid(AuctionItem item) {
         return item.getStatus() == ActiveState.INSTANCE.code();

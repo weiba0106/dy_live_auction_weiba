@@ -21,6 +21,19 @@ import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.List;
 
+/**
+ * 订单服务实现 — 结算订单创建（含支付保护期设计）
+ *
+ * 关键设计：
+ *   1. 幂等：同一拍品只能有一单（先查后建 + 唯一键冲突兜底），
+ *      重复触发返回已有单并补投截止任务
+ *   2. 应付金额 = 成交价 - 保证金抵扣（保证金在支付成功时转 OFFSET）
+ *   3. 双时间窗口：payDeadline=结算后 15 分钟（支付截止）；
+ *      protectUntil=18 分钟（保护期：截止后 3 分钟内支付回调仍可抢单成功，
+ *      解决超时关单与支付回调的竞态）
+ *   4. 截止任务在事务提交后投递（runAfterCommit），投递失败不影响订单，
+ *      由 DB 扫描兜底调度器补偿
+ */
 @Service
 @Slf4j
 public class OrderServiceImpl implements OrderService {
@@ -28,6 +41,12 @@ public class OrderServiceImpl implements OrderService {
     private final OrderMapper orderMapper;
     private final PaymentScheduleQueue paymentScheduleQueue;
 
+    /**
+     * 构造订单服务
+     *
+     * @param orderMapper          订单 Mapper
+     * @param paymentScheduleQueue 支付截止延时队列
+     */
     public OrderServiceImpl(
             OrderMapper orderMapper,
             PaymentScheduleQueue paymentScheduleQueue) {
@@ -35,6 +54,21 @@ public class OrderServiceImpl implements OrderService {
         this.paymentScheduleQueue = paymentScheduleQueue;
     }
 
+    /**
+     * 创建结算订单（幂等，事务内完成）
+     *
+     * 业务流程：
+     *   1. 已有订单→补投截止任务后返回（幂等）
+     *   2. 校验拍品已成交且中标人与报名一致
+     *   3. 计算应付金额 = 成交价 - 保证金（负数拒绝）
+     *   4. 建单：WAIT_PAY + payDeadline(15分钟) + protectUntil(18分钟)
+     *   5. 唯一键冲突时重查已有单返回（并发幂等兜底）
+     *
+     * @param item               拍品实体
+     * @param winnerRegistration 中标人报名记录
+     * @param settledAt          结算时刻
+     * @return 订单实体
+     */
     @Override
     @Transactional
     public Order createSettlementOrder(
@@ -88,6 +122,12 @@ public class OrderServiceImpl implements OrderService {
         }
     }
 
+    /**
+     * 查询买家订单列表（按 ID 倒序）
+     *
+     * @param buyerId 买家用户ID
+     * @return 订单列表
+     */
     @Override
     public List<Order> listByBuyer(Long buyerId) {
         return orderMapper.selectList(
@@ -96,11 +136,24 @@ public class OrderServiceImpl implements OrderService {
                         .orderByDesc(Order::getId));
     }
 
+    /**
+     * 按拍品ID查订单
+     *
+     * @param itemId 拍品ID
+     * @return 订单或 null
+     */
     @Override
     public Order findByItemId(Long itemId) {
         return orderMapper.selectByItemId(itemId);
     }
 
+    /**
+     * 投递支付截止关单任务（仅 WAIT_PAY 订单）
+     * 事务活跃时注册 afterCommit 执行，避免事务回滚后残留延时任务；
+     * 投递失败仅记日志，由 DB 扫描兜底调度器补偿
+     *
+     * @param order 订单实体
+     */
     private void scheduleDeadline(Order order) {
         if (order.getId() == null
                 || order.getPayDeadline() == null

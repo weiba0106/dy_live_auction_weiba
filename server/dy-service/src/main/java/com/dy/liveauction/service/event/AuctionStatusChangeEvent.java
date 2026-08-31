@@ -20,6 +20,15 @@ public class AuctionStatusChangeEvent extends ApplicationEvent {
     private final int newStatus;
     private final Long winnerId;
 
+    /**
+     * 构造状态变更事件
+     *
+     * @param source    事件源（发布方 Bean）
+     * @param itemId    拍品ID
+     * @param oldStatus 变更前状态码
+     * @param newStatus 变更后状态码
+     * @param winnerId  中标人（非成交场景为 null）
+     */
     public AuctionStatusChangeEvent(Object source, Long itemId, int oldStatus, int newStatus, Long winnerId) {
         super(source);
         this.itemId = itemId;

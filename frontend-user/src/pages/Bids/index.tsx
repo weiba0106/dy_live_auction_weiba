@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Table, Tag, Empty } from 'antd'
+import { Card, Table, Tag, Typography } from 'antd'
 import { userApi } from '../../api/business'
 
 interface BidRecord {
@@ -26,7 +26,7 @@ export default function MyBidsPage() {
 
   const columns = [
     { title: '拍品ID', dataIndex: 'itemId', width: 80 },
-    { title: '出价金额', dataIndex: 'bidAmount', render: (v: number) => <b style={{ color: '#fe2c55' }}>¥{v}</b> },
+    { title: '出价金额', dataIndex: 'bidAmount', render: (v: number) => <b style={{ color: '#28745a' }}>¥{v}</b> },
     { title: '出价时间', dataIndex: 'bidTime' },
     {
       title: '状态', dataIndex: 'isValid',
@@ -35,11 +35,27 @@ export default function MyBidsPage() {
   ]
 
   return (
-    <div style={{ maxWidth: 800, margin: '0 auto', padding: '20px 16px' }}>
-      <h3 style={{ color: '#fff', fontWeight: 700, fontSize: 18, marginBottom: 16 }}>出价记录</h3>
-      {list.length === 0 ? <Empty description={<span style={{ color: 'rgba(255,255,255,0.3)' }}>暂无出价记录</span>} image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} /> :
-        <Table dataSource={list} columns={columns} rowKey="id" loading={loading} size="small"
-          style={{ background: 'transparent' }} pagination={false} />}
+    <div style={{ maxWidth: 880, margin: '0 auto', padding: '38px 16px 56px', textAlign: 'left' }}>
+      <Typography.Text style={{ color: '#a67d3f', fontSize: 10, fontWeight: 700, letterSpacing: '0.16em' }}>
+        MY BIDDING HISTORY
+      </Typography.Text>
+      <Typography.Title level={3} style={{ color: '#153046', margin: '6px 0 4px', fontFamily: 'Georgia, "Songti SC", serif' }}>
+        我的出价记录
+      </Typography.Title>
+      <Typography.Paragraph type="secondary" style={{ marginBottom: 20 }}>
+        查看每一次有效竞价，以及当前是否仍处于领先位置。
+      </Typography.Paragraph>
+      <Card bordered={false} style={{ border: '1px solid #e2dbcf', borderRadius: 16, boxShadow: '0 12px 34px rgba(27,48,62,.06)' }}>
+        <Table
+          dataSource={list}
+          columns={columns}
+          rowKey="id"
+          loading={loading}
+          size="middle"
+          pagination={false}
+          locale={{ emptyText: '暂无出价记录' }}
+        />
+      </Card>
     </div>
   )
 }

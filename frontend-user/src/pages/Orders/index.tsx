@@ -161,20 +161,20 @@ export default function MyOrdersPage() {
         key={order.id}
         style={{
           borderRadius: 18,
-          border: '1px solid rgba(255,255,255,0.08)',
-          background: 'linear-gradient(145deg, #20212a 0%, #171820 100%)',
-          boxShadow: '0 18px 50px rgba(0,0,0,0.22)',
+          border: '1px solid #e2dbcf',
+          background: 'linear-gradient(145deg, #fffefa 0%, #fbf7ef 100%)',
+          boxShadow: '0 14px 38px rgba(27,48,62,0.07)',
           overflow: 'hidden',
         }}
         styles={{ body: { padding: 20 } }}
       >
         <Flex justify="space-between" align="flex-start" gap={12} wrap>
           <div>
-            <Typography.Text style={{ color: 'rgba(255,255,255,.45)', fontSize: 12 }}>
+            <Typography.Text style={{ color: '#7a858d', fontSize: 12 }}>
               订单 #{order.id} · 拍品 #{order.itemId}
             </Typography.Text>
             <Flex gap={8} align="center" style={{ marginTop: 7 }}>
-              <Typography.Title level={4} style={{ color: '#fff', margin: 0 }}>
+              <Typography.Title level={4} style={{ color: '#173247', margin: 0 }}>
                 {status.title}
               </Typography.Title>
               <Tag color={status.color}>{action.label}</Tag>
@@ -182,11 +182,11 @@ export default function MyOrdersPage() {
           </div>
           {[1, 4, 5].includes(order.status) && (
             <div style={{ textAlign: 'right' }}>
-              <Typography.Text style={{ color: 'rgba(255,255,255,.5)', fontSize: 12 }}>
+              <Typography.Text style={{ color: '#7a858d', fontSize: 12 }}>
                 {order.status === 5 ? '保护期确认' : '支付截止倒计时'}
               </Typography.Text>
               <div style={{
-                color: countdown.expired ? '#ff7875' : '#fff',
+                color: countdown.expired ? '#b84c48' : '#173247',
                 fontSize: 24,
                 fontWeight: 800,
                 fontVariantNumeric: 'tabular-nums',
@@ -207,29 +207,29 @@ export default function MyOrdersPage() {
         <Row gutter={[12, 12]}>
           <Col xs={24} sm={8}>
             <Statistic
-              title={<span style={{ color: 'rgba(255,255,255,.48)' }}>成交价</span>}
+              title={<span style={{ color: '#7a858d' }}>成交价</span>}
               value={amounts.finalPrice}
               precision={2}
               prefix="¥"
-              valueStyle={{ color: '#fff', fontSize: 21 }}
+              valueStyle={{ color: '#173247', fontSize: 21 }}
             />
           </Col>
           <Col xs={12} sm={8}>
             <Statistic
-              title={<span style={{ color: 'rgba(255,255,255,.48)' }}>{depositAmountLabel(order.status)}</span>}
+              title={<span style={{ color: '#7a858d' }}>{depositAmountLabel(order.status)}</span>}
               value={amounts.depositOffset}
               precision={2}
               prefix="− ¥"
-              valueStyle={{ color: '#73d13d', fontSize: 21 }}
+              valueStyle={{ color: '#4b876d', fontSize: 21 }}
             />
           </Col>
           <Col xs={12} sm={8}>
             <Statistic
-              title={<span style={{ color: 'rgba(255,255,255,.48)' }}>应付尾款</span>}
+              title={<span style={{ color: '#7a858d' }}>应付尾款</span>}
               value={amounts.payable}
               precision={2}
               prefix="¥"
-              valueStyle={{ color: '#fe2c55', fontSize: 21, fontWeight: 800 }}
+              valueStyle={{ color: '#28745a', fontSize: 21, fontWeight: 800 }}
             />
           </Col>
         </Row>
@@ -256,7 +256,7 @@ export default function MyOrdersPage() {
               icon={<DollarOutlined />}
               loading={busyOrderId === order.id}
               onClick={() => handlePay(order.id)}
-              style={{ borderRadius: 18, background: '#fe2c55' }}
+              style={{ borderRadius: 18, background: '#28745a' }}
             >
               模拟支付 {money(order.payableAmount)}
             </Button>
@@ -296,7 +296,7 @@ export default function MyOrdersPage() {
           )}
         </Flex>
 
-        <Flex gap={6} align="center" style={{ marginTop: 15, color: 'rgba(255,255,255,.38)' }}>
+        <Flex gap={6} align="center" style={{ marginTop: 15, color: '#7d888f' }}>
           <SafetyCertificateOutlined />
           <Typography.Text style={{ color: 'inherit', fontSize: 12 }}>
             未中标保证金退回；中标后抵扣成交款；支付超时按规则罚没
@@ -308,17 +308,20 @@ export default function MyOrdersPage() {
 
   return (
     <div style={{ maxWidth: 920, margin: '0 auto', padding: '24px 16px 48px', textAlign: 'left' }}>
-      <Typography.Title level={3} style={{ color: '#fff', marginBottom: 4 }}>
+      <Typography.Text style={{ color: '#a67d3f', fontSize: 10, fontWeight: 700, letterSpacing: '0.16em' }}>
+        MY PURCHASES
+      </Typography.Text>
+      <Typography.Title level={3} style={{ color: '#153046', margin: '6px 0 4px', fontFamily: 'Georgia, "Songti SC", serif' }}>
         我的成交订单
       </Typography.Title>
-      <Typography.Paragraph style={{ color: 'rgba(255,255,255,.42)', marginBottom: 20 }}>
+      <Typography.Paragraph style={{ color: '#7b868e', marginBottom: 20 }}>
         支付成功与超时关闭由订单版本竞争裁决，页面状态可随时刷新。
       </Typography.Paragraph>
       {loading && list.length === 0 ? (
         <Card style={{ borderRadius: 18 }}><Skeleton active /></Card>
       ) : list.length === 0 ? (
         <Empty
-          description={<span style={{ color: 'rgba(255,255,255,.35)' }}>暂无成交订单</span>}
+          description={<span style={{ color: '#889198' }}>暂无成交订单</span>}
           image={Empty.PRESENTED_IMAGE_SIMPLE}
           style={{ padding: 64 }}
         />

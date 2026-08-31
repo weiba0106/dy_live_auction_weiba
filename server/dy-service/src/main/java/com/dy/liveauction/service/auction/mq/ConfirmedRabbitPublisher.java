@@ -5,6 +5,7 @@ import org.springframework.amqp.core.MessageDeliveryMode;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -24,6 +25,7 @@ public class ConfirmedRabbitPublisher {
     private final Duration confirmTimeout;
     private final Function<String, CorrelationData> correlationFactory;
 
+    @Autowired
     public ConfirmedRabbitPublisher(
             RabbitTemplate rabbitTemplate,
             @Value("${auction.bid.rabbit.confirm-timeout-ms:5000}") long confirmTimeoutMs) {

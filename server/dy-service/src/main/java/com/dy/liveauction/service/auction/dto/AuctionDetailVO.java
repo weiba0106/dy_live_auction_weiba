@@ -7,6 +7,15 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 
+/**
+ * 拍品详情 VO — 前端展示用的完整拍品视图
+ *
+ * 字段来源分层：
+ *   - 静态规则字段：来自 MySQL（起拍价/加价幅度/封顶价/保证金率）
+ *   - 实时字段：可被 Redis 快照覆盖（currentPrice/bidCount/actualEndTime/status）
+ *   - 用户视角字段：registered/registrationStatus/depositAmount（登录后填充）
+ *   - redisVersion：裁决版本号，前端用于丢弃乱序 WS 消息
+ */
 @Data
 public class AuctionDetailVO {
     private Long id;
@@ -27,6 +36,10 @@ public class AuctionDetailVO {
     private BigDecimal currentPrice;
     private Long currentBidderId;
     private String currentBidderName;
+    /** 成交后的最终胜者用户 ID；未成交时为空 */
+    private Long winnerId;
+    /** 成交后的最终胜者展示名称 */
+    private String winnerName;
     private Integer bidCount;
     private LocalDateTime startTime;
     private LocalDateTime plannedEndTime;
@@ -35,6 +48,12 @@ public class AuctionDetailVO {
     private String statusDesc;
     private Long redisVersion;
 
+    /**
+     * 拍品实体转详情 VO，同时计算保证金金额（起拍价 × 保证金率，四舍五入保留两位）
+     *
+     * @param item 拍品实体
+     * @return 详情 VO
+     */
     public static AuctionDetailVO from(AuctionItem item) {
         AuctionDetailVO vo = new AuctionDetailVO();
         vo.setId(item.getId());
@@ -55,6 +74,7 @@ public class AuctionDetailVO {
         vo.setDelaySeconds(item.getDelaySeconds());
         vo.setCurrentPrice(item.getCurrentPrice());
         vo.setCurrentBidderId(item.getCurrentBidderId());
+        vo.setWinnerId(item.getWinnerId());
         vo.setBidCount(item.getBidCount());
         vo.setStartTime(item.getStartTime());
         vo.setPlannedEndTime(item.getPlannedEndTime());
@@ -65,6 +85,12 @@ public class AuctionDetailVO {
         return vo;
     }
 
+    /**
+     * 状态码转中文描述（1待开始 2竞拍中 3流拍 4成交 5取消）
+     *
+     * @param status 状态码
+     * @return 状态描述文本
+     */
     private static String statusText(int status) {
         switch (status) {
             case 1: return "待开始";

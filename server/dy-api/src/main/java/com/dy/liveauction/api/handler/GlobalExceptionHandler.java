@@ -36,12 +36,25 @@ public class GlobalExceptionHandler {
                 .body(Result.fail(e.getCode(), e.getMessage()));
     }
 
+    /**
+     * 参数校验异常：参数格式错误等，统一返回 400
+     *
+     * @param e 参数异常
+     * @return 统一错误体
+     */
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     @ExceptionHandler(IllegalArgumentException.class)
     public Result<?> handleIllegalArg(IllegalArgumentException e) {
         return Result.fail(400, e.getMessage());
     }
 
+    /**
+     * 兜底处理器：捕获所有未分类异常，对外隐藏内部细节，
+     * 防止堆栈信息泄露；详细堆栈只写日志供排查
+     *
+     * @param e 未知异常
+     * @return 统一的系统繁忙提示
+     */
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
     @ExceptionHandler(Exception.class)
     public Result<?> handleException(Exception e) {

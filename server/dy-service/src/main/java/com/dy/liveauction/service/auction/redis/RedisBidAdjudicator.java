@@ -23,6 +23,27 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Redis 出价裁决器 — 竞拍实时状态的唯一裁决方
+ *
+ * 核心设计：
+ *   1. 四段 Lua 脚本原子执行：初始化(INITIALIZE)/出价(BID)/到期关拍(CLOSE)/取消(CANCEL)，
+ *      单线程执行天然免并发竞争
+ *   2. 金额以“分”（long）存储于 Redis，避免浮点精度问题，进出边界才转 BigDecimal
+ *   3. Key 前缀含 Hash Tag {auction}，保证同一拍品所有 Key 落在同一 Redis Cluster 槽，
+ *      Lua 脚本多 Key 操作才能执行
+ *   4. 出价成功后原子写入 Redis Outbox，由 RabbitMQ 中继异步落库
+ *   5. requestId 去重表（Hash + TTL）实现 Redis 层幂等，重复请求直接返回首次结果
+ *   6. 到期调度：endZSet 按结束时间排序，定时任务取到期 ID 后逐个 closeIfDue
+ *
+ * Key 结构（前缀 auction:{auction}:）：
+ *   - {itemId}:state      Hash  实时状态（价格/状态/版本/结束时间）
+ *   - {itemId}:registrants Set   已报名用户白名单
+ *   - {itemId}:ranking    ZSet  出价排行榜
+ *   - {itemId}:requests   Hash  requestId 幂等去重表
+ *   - bid:outbox:*        RabbitMQ 可靠发布 Outbox
+ *   - end:zset            ZSet  到期时间表（score=结束时间毫秒）
+ */
 @Component
 @RequiredArgsConstructor
 public class RedisBidAdjudicator {
@@ -30,6 +51,12 @@ public class RedisBidAdjudicator {
     private static final ZoneId ZONE = ZoneId.systemDefault();
     private static final String KEY_PREFIX = "auction:{auction}:";
 
+    /**
+     * 初始化脚本：写入拍品状态 Hash + 报名白名单 + 到期时间表
+     * 两种模式：
+     *   - REPLACE_OPEN（默认）：重建状态，但已处于终态(3/4/5)时跳过保护
+     *   - RECOVER_MISSING：仅在状态丢失时重建（崩溃恢复用），已存在则跳过
+     */
     private static final String INITIALIZE_SCRIPT = """
             local stateKey = KEYS[1]
             local registrantsKey = KEYS[2]
@@ -208,6 +235,10 @@ public class RedisBidAdjudicator {
             return {'OK', serialized}
             """;
 
+    /**
+     * 到期关拍脚本：仅当 ACTIVE 且结束时间已到才关拍
+     * 有人出价→ 4 成交，无人出价→ 3 流拍；已终态返回 ALREADY_CLOSED（幂等）
+     */
     private static final String CLOSE_SCRIPT = """
             local stateKey = KEYS[1]
             local endZSetKey = KEYS[2]
@@ -242,6 +273,10 @@ public class RedisBidAdjudicator {
             return snapshot('OK', finalStatus)
             """;
 
+    /**
+     * 取消脚本：仅 PENDING/ACTIVE 可取消，置为 5 并从到期时间表移除
+     * 已终态返回 ALREADY_CLOSED（幂等）
+     */
     private static final String CANCEL_SCRIPT = """
             local stateKey = KEYS[1]
             local endZSetKey = KEYS[2]
@@ -276,10 +311,22 @@ public class RedisBidAdjudicator {
     @Value("${auction.bid.redis-lua-enabled:true}")
     private boolean enabled;
 
+    /**
+     * Redis Lua 裁决总开关（配置 auction.bid.redis-lua-enabled，默认开）
+     * 关闭时 placeBid 返回 503，不降级 DB
+     *
+     * @return true=启用
+     */
     public boolean isEnabled() {
         return enabled;
     }
 
+    /**
+     * 判断拍品在 Redis 中是否存在实时状态（崩溃恢复检测用）
+     *
+     * @param itemId 拍品ID
+     * @return true=存在
+     */
     public boolean hasState(Long itemId) {
         return redissonClient.getMap(
                 stateKey(itemId), StringCodec.INSTANCE).isExists();
@@ -310,11 +357,26 @@ public class RedisBidAdjudicator {
         return initializeAuction(item, registrantIds, false);
     }
 
+    /**
+     * 仅在状态丢失时重建（RECOVER_MISSING 模式，崩溃恢复专用，不覆盖存活状态）
+     *
+     * @param item          拍品实体
+     * @param registrantIds 已报名用户 ID 集合
+     * @return true=重建成功；false=状态已存在或已终态
+     */
     public boolean initializeAuctionIfMissing(
             AuctionItem item, Collection<Long> registrantIds) {
         return initializeAuction(item, registrantIds, true);
     }
 
+    /**
+     * 初始化脚本执行器：组装脚本参数（金额转分、时间转毫秒）并 EVAL
+     *
+     * @param item               拍品实体
+     * @param registrantIds      报名用户 ID
+     * @param recoverMissingOnly true=RECOVER_MISSING 模式
+     * @return true=OK；false=SKIPPED_TERMINAL/SKIPPED_EXISTING
+     */
     private boolean initializeAuction(
             AuctionItem item,
             Collection<Long> registrantIds,
@@ -363,10 +425,22 @@ public class RedisBidAdjudicator {
                 "Unknown Redis initialization decision: " + decision);
     }
 
+    /**
+     * 报名成功后追加用户到 Redis 白名单（开拍前报名的已随初始化写入）
+     *
+     * @param itemId 拍品ID
+     * @param userId 用户ID
+     */
     public void addRegistrant(Long itemId, Long userId) {
         redissonClient.getSet(registrantsKey(itemId), StringCodec.INSTANCE).add(String.valueOf(userId));
     }
 
+    /**
+     * 读取拍品实时状态快照（详情页覆盖实时字段用）
+     *
+     * @param itemId 拍品ID
+     * @return 快照，状态不存在返回 null
+     */
     public RedisAuctionSnapshot getSnapshot(Long itemId) {
         RMap<String, String> map = redissonClient.getMap(stateKey(itemId), StringCodec.INSTANCE);
         if (!map.isExists()) return null;
@@ -381,6 +455,12 @@ public class RedisBidAdjudicator {
                 parseLong(state.get("version"), 0L));
     }
 
+    /**
+     * 从到期时间表取出所有已到期的拍品 ID（定时关拍任务用）
+     *
+     * @param now 当前时间
+     * @return 到期的拍品 ID 列表
+     */
     public List<Long> getDueAuctionIds(LocalDateTime now) {
         RScoredSortedSet<String> endSchedule = redissonClient.getScoredSortedSet(
                 endZSetKey(), StringCodec.INSTANCE);
@@ -393,6 +473,13 @@ public class RedisBidAdjudicator {
         return result;
     }
 
+    /**
+     * 到期原子关拍：仅当 ACTIVE 且结束时间已到才置终态
+     *
+     * @param itemId 拍品ID
+     * @param nowMs  当前时间毫秒
+     * @return 终态快照；未到期/非开启/状态缺失返回 null
+     */
     public RedisAuctionSnapshot closeIfDue(Long itemId, long nowMs) {
         List<Object> raw = redissonClient.getScript(StringCodec.INSTANCE).eval(
                 RScript.Mode.READ_WRITE,
@@ -404,6 +491,12 @@ public class RedisBidAdjudicator {
         return parseTerminalSnapshot(raw);
     }
 
+    /**
+     * 原子取消：PENDING/ACTIVE → CANCELLED，先关闸再落库，杜绝关拍瞬间仍接受出价
+     *
+     * @param itemId 拍品ID
+     * @return 取消后的终态快照；不可取消返回 null
+     */
     public RedisAuctionSnapshot cancelIfOpen(Long itemId) {
         List<Object> raw = redissonClient.getScript(StringCodec.INSTANCE).eval(
                 RScript.Mode.READ_WRITE,
@@ -414,6 +507,11 @@ public class RedisBidAdjudicator {
         return parseTerminalSnapshot(raw);
     }
 
+    /**
+     * 从到期时间表移除拍品（取消/成交后的清理）
+     *
+     * @param itemId 拍品ID
+     */
     public void removeEndSchedule(Long itemId) {
         redissonClient.getScoredSortedSet(endZSetKey(), StringCodec.INSTANCE)
                 .remove(String.valueOf(itemId));
@@ -457,6 +555,11 @@ public class RedisBidAdjudicator {
         return parseResult(itemId, userId, raw);
     }
 
+    /**
+     * 清理拍品全部 Redis Key（状态/排行/白名单/去重表/到期表，测试与终态清理用）
+     *
+     * @param itemId 拍品ID
+     */
     public void clearAuction(Long itemId) {
         redissonClient.getBucket(stateKey(itemId), StringCodec.INSTANCE).delete();
         redissonClient.getScoredSortedSet(rankingKey(itemId), StringCodec.INSTANCE).delete();
@@ -465,11 +568,29 @@ public class RedisBidAdjudicator {
         removeEndSchedule(itemId);
     }
 
+    /**
+     * 判断给定版本号是否为当前最新版本（异步落库前的版本保护，
+     * 旧版本事件直接丢弃，避免乱序覆盖）
+     *
+     * @param itemId  拍品ID
+     * @param version 待校验版本号
+     * @return true=仍是当前版本
+     */
     public boolean isCurrentVersion(Long itemId, Long version) {
         Object current = redissonClient.getMap(stateKey(itemId), StringCodec.INSTANCE).get("version");
         return current != null && Long.parseLong(current.toString()) == version;
     }
 
+    /**
+     * 解析 BID_SCRIPT 返回结果：
+     *   - OK/DUPLICATE：拆解 | 分隔的 10 字段序列化串构造结果
+     *   - 其余拒绝码（未报名/未开始/已结束/封顶/加价不足等）映射为对应业务异常
+     *
+     * @param itemId 拍品ID
+     * @param userId 用户ID
+     * @param raw    Lua 返回数组
+     * @return 裁决结果
+     */
     private RedisBidAdjudicationResult parseResult(Long itemId, Long userId, List<Object> raw) {
         String code = value(raw, 0);
         switch (code) {
@@ -518,6 +639,12 @@ public class RedisBidAdjudicator {
         }
     }
 
+    /**
+     * 解析关拍/取消脚本的 7 字段终态快照；NOT_DUE/NOT_OPEN/MISSING 返回 null
+     *
+     * @param raw Lua 返回数组
+     * @return 终态快照或 null
+     */
     private RedisAuctionSnapshot parseTerminalSnapshot(List<Object> raw) {
         String code = value(raw, 0);
         if ("NOT_DUE".equals(code)
@@ -540,50 +667,67 @@ public class RedisBidAdjudicator {
                 Long.valueOf(value(raw, 6)));
     }
 
+    /**
+     * 安全取数组元素并转字符串
+     *
+     * @param raw   数组
+     * @param index 下标
+     * @return 字符串值或 null
+     */
     private String value(List<Object> raw, int index) {
         Object value = raw == null || raw.size() <= index ? null : raw.get(index);
         return value == null ? null : value.toString();
     }
 
+    /** 元转分（四舍五入保留两位后左移小数点，避免浮点误差） */
     private long toCents(BigDecimal amount) {
         if (amount == null) return 0L;
         return amount.setScale(2, RoundingMode.HALF_UP).movePointRight(2).longValueExact();
     }
 
+    /** 分转元 */
     private BigDecimal fromCents(long cents) {
         return BigDecimal.valueOf(cents, 2);
     }
 
+    /** LocalDateTime 转毫秒时间戳，null 转 0 */
     private long toMillis(LocalDateTime time) {
         if (time == null) return 0L;
         return time.atZone(ZONE).toInstant().toEpochMilli();
     }
 
+    /** 毫秒时间戳转 LocalDateTime，非正数转 null */
     private LocalDateTime fromMillis(long millis) {
         if (millis <= 0) return null;
         return LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZONE);
     }
 
+    /** 安全解析 long，空值返回默认值 */
     private long parseLong(String value, long fallback) {
         return value == null || value.isBlank() ? fallback : Long.parseLong(value);
     }
 
+    /** 安全解析 Long，空串返回 null */
     private Long nullableLong(String value) {
         return value == null || value.isBlank() ? null : Long.valueOf(value);
     }
 
+    /** 出价排行榜 Key（外部恢复任务需要读取） */
     public static String rankingKey(Long itemId) {
         return KEY_PREFIX + itemId + ":ranking";
     }
 
+    /** 实时状态 Hash Key */
     private static String stateKey(Long itemId) {
         return KEY_PREFIX + itemId + ":state";
     }
 
+    /** 报名白名单 Set Key */
     private static String registrantsKey(Long itemId) {
         return KEY_PREFIX + itemId + ":registrants";
     }
 
+    /** requestId 幂等去重表 Key */
     private static String requestKey(Long itemId) {
         return KEY_PREFIX + itemId + ":requests";
     }
@@ -603,6 +747,7 @@ public class RedisBidAdjudicator {
         return KEY_PREFIX + "bid:outbox:leases";
     }
 
+    /** 到期时间表 ZSet Key（score=结束时间毫秒） */
     private static String endZSetKey() {
         return KEY_PREFIX + "end:zset";
     }

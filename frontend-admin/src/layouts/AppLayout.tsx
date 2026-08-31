@@ -1,7 +1,8 @@
 import { Outlet, useNavigate, useLocation } from 'react-router-dom'
-import { Layout, Menu, Button, Space } from 'antd'
-import { ShopOutlined, OrderedListOutlined, PlayCircleOutlined, LogoutOutlined } from '@ant-design/icons'
+import { Avatar, Layout, Menu, Button, Space, Typography } from 'antd'
+import { ShopOutlined, OrderedListOutlined, PlayCircleOutlined, LogoutOutlined, CrownOutlined, UserOutlined } from '@ant-design/icons'
 import { useAuthStore } from '../stores/auth'
+import './AppLayout.css'
 
 const { Header, Sider, Content } = Layout
 
@@ -15,43 +16,47 @@ export default function AppLayout() {
   const navigate = useNavigate()
   const location = useLocation()
   const { nickname, logout } = useAuthStore()
+  const selectedKey = menuItems.find((item) => location.pathname.startsWith(item.key))?.key
+    || '/admin/auctions'
+  const pageTitle = menuItems.find((item) => item.key === selectedKey)?.label || '商家中心'
 
   return (
-    <Layout style={{ minHeight: '100vh', background: '#0f0f0f' }}>
-      <Sider
-        theme="dark"
-        style={{ background: 'rgba(22,22,24,0.95)', borderRight: '1px solid rgba(255,255,255,0.06)' }}
-        width={200}
-      >
-        <div style={{
-          fontSize: 16, fontWeight: 800, color: '#fe2c55',
-          textAlign: 'center', padding: '20px 16px',
-          borderBottom: '1px solid rgba(255,255,255,0.06)', marginBottom: 8,
-        }}>
-          直播竞拍后台
+    <Layout className="merchant-shell">
+      <Sider theme="dark" className="merchant-sider" width={224}>
+        <div className="merchant-brand">
+          <span className="merchant-brand__mark"><CrownOutlined /></span>
+          <div>
+            <strong>雅拍</strong>
+            <small>商家管理中心</small>
+          </div>
         </div>
         <Menu
           theme="dark"
-          selectedKeys={[location.pathname]}
+          selectedKeys={[selectedKey]}
           items={menuItems}
           onClick={({ key }) => navigate(key)}
-          style={{ background: 'transparent', borderRight: 'none' }}
+          className="merchant-menu"
         />
+        <div className="merchant-sider__foot">LIVE AUCTION STUDIO</div>
       </Sider>
       <Layout>
-        <Header style={{
-          background: 'rgba(22,22,24,0.95)', backdropFilter: 'blur(20px)',
-          padding: '0 24px', display: 'flex', justifyContent: 'flex-end', alignItems: 'center',
-          borderBottom: '1px solid rgba(255,255,255,0.06)', height: 56,
-        }}>
-          <Space size={12}>
-            <span style={{ color: 'rgba(255,255,255,0.5)', fontSize: 13 }}>{nickname}</span>
-            <Button ghost size="small" icon={<LogoutOutlined />} style={{ borderRadius: 20, borderColor: 'rgba(255,255,255,0.2)', color: 'rgba(255,255,255,0.6)' }}
+        <Header className="merchant-header">
+          <div>
+            <Typography.Text className="merchant-header__eyebrow">MERCHANT CONSOLE</Typography.Text>
+            <Typography.Title level={4}>{pageTitle}</Typography.Title>
+          </div>
+          <Space size={14}>
+            <Avatar className="merchant-avatar" icon={<UserOutlined />} />
+            <div className="merchant-user">
+              <strong>{nickname || '商家用户'}</strong>
+              <small>已登录</small>
+            </div>
+            <Button size="small" icon={<LogoutOutlined />} className="merchant-logout"
               onClick={() => { logout(); navigate('/login') }}>退出</Button>
           </Space>
         </Header>
-        <Content style={{ margin: 16 }}>
-          <div style={{ padding: 24, background: '#1c1c1e', borderRadius: 12, minHeight: 280, border: '1px solid rgba(255,255,255,0.04)' }}>
+        <Content className="merchant-content">
+          <div className="merchant-content__surface">
             <Outlet />
           </div>
         </Content>

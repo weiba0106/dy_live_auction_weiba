@@ -66,22 +66,24 @@ export default function LoginPage() {
     <div style={{
       minHeight: 'calc(100vh - 56px)', display: 'flex',
       alignItems: 'center', justifyContent: 'center',
-      background: 'radial-gradient(ellipse at 50% 0%, rgba(254,44,85,0.08) 0%, transparent 60%)',
+      padding: 20,
+      background: 'radial-gradient(ellipse at 50% 0%, rgba(217,181,111,0.18) 0%, transparent 58%)',
     }}>
       <div style={{
-        width: 380, background: 'rgba(28,28,30,0.8)', backdropFilter: 'blur(20px)',
+        width: 380, background: 'rgba(255,254,250,0.92)', backdropFilter: 'blur(20px)',
         borderRadius: 20, padding: '36px 32px',
-        border: '1px solid rgba(255,255,255,0.06)',
-        boxShadow: '0 20px 60px rgba(0,0,0,0.4)',
+        border: '1px solid #e2dbcf',
+        boxShadow: '0 20px 60px rgba(27,48,62,0.1)',
       }}>
         <div style={{ textAlign: 'center', marginBottom: 32 }}>
           <div style={{
             width: 56, height: 56, borderRadius: 16, margin: '0 auto 16px',
-            background: 'linear-gradient(135deg, #fe2c55 0%, #ff6b81 100%)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 28,
-          }}>📺</div>
-          <div style={{ fontSize: 20, fontWeight: 700, color: '#fff', marginBottom: 4 }}>直播竞拍</div>
-          <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.4)' }}>发现好物，实时竞拍</div>
+            border: '1px solid rgba(181,139,73,.32)',
+            background: 'linear-gradient(145deg, #173b52 0%, #0d293f 100%)',
+            color: '#d5b16c', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 25,
+          }}>♛</div>
+          <div style={{ fontFamily: 'Georgia, "Songti SC", serif', fontSize: 22, fontWeight: 700, color: '#153046', marginBottom: 4 }}>雅拍</div>
+          <div style={{ fontSize: 13, color: '#7d878e' }}>发现珍品，理性竞拍</div>
         </div>
 
         <Tabs
@@ -98,7 +100,7 @@ export default function LoginPage() {
                     <Input.Password placeholder="密码" size="large" style={{ borderRadius: 10, height: 44 }} />
                   </Form.Item>
                   <Button type="primary" htmlType="submit" size="large" block
-                    style={{ borderRadius: 12, height: 46, fontWeight: 600, fontSize: 15, background: 'linear-gradient(135deg, #fe2c55 0%, #ff6b81 100%)', border: 'none' }}>
+                    style={{ borderRadius: 12, height: 46, fontWeight: 600, fontSize: 15, background: 'linear-gradient(135deg, #28745a 0%, #3e8469 100%)', border: 'none' }}>
                     登录
                   </Button>
                 </Form>
@@ -118,7 +120,7 @@ export default function LoginPage() {
                     <Input placeholder="昵称" size="large" style={{ borderRadius: 10, height: 44 }} />
                   </Form.Item>
                   <Button type="primary" htmlType="submit" size="large" block
-                    style={{ borderRadius: 12, height: 46, fontWeight: 600, fontSize: 15, background: 'linear-gradient(135deg, #fe2c55 0%, #ff6b81 100%)', border: 'none' }}>
+                    style={{ borderRadius: 12, height: 46, fontWeight: 600, fontSize: 15, background: 'linear-gradient(135deg, #28745a 0%, #3e8469 100%)', border: 'none' }}>
                     注册
                   </Button>
                 </Form>

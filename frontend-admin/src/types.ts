@@ -29,7 +29,10 @@ export interface AuctionItem {
   durationMinutes: number
   delaySeconds: number
   currentPrice: number
+  currentBidderId: number | null
   currentBidderName: string | null
+  winnerId: number | null
+  winnerName: string | null
   bidCount: number
   startTime: string | null
   plannedEndTime: string | null

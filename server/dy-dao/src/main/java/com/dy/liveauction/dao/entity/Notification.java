@@ -5,6 +5,12 @@ import lombok.Data;
 
 import java.time.LocalDateTime;
 
+/**
+ * 站内通知实体 — 对应 notifications 表
+ *
+ * 由 NotificationService 写入（被超越、竞拍结束、获胜等），
+ * type 见 NotificationType 枚举；isRead=1 表示已读
+ */
 @Data
 @TableName("notifications")
 public class Notification {

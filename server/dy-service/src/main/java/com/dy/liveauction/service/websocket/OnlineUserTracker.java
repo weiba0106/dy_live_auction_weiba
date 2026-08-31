@@ -20,6 +20,14 @@ public class OnlineUserTracker {
     /** sessionId -> roomId */
     private final Map<String, Long> sessionRoom = new ConcurrentHashMap<>();
 
+    /**
+     * 用户加入房间：维护 session↔room 双向映射
+     * 重复订阅同房间直接忽略（SockJS 长轮询/客户端重订阅会重复发 SUBSCRIBE 帧）；
+     * 换房间时先从旧房间移除再计入新房间
+     *
+     * @param sessionId WS 会话ID
+     * @param roomId    直播间ID
+     */
     public void userJoined(String sessionId, Long roomId) {
         // 已跟踪的 session 忽略重复订阅（StompJS 内部可能多次发送 SUBSCRIBE 帧）
         Long existingRoom = sessionRoom.get(sessionId);
@@ -37,6 +45,12 @@ public class OnlineUserTracker {
         log.info("用户加入房间: session={}, room={}, 在线人数={}", sessionId, roomId, getOnlineCount(roomId));
     }
 
+    /**
+     * 用户离开房间：清理双向映射，空房间集合及时移除
+     *
+     * @param sessionId WS 会话ID
+     * @return 离开的房间ID，未跟踪过返回 null
+     */
     public Long userLeft(String sessionId) {
         Long roomId = sessionRoom.remove(sessionId);
         if (roomId != null) {
@@ -50,6 +64,12 @@ public class OnlineUserTracker {
         return roomId;
     }
 
+    /**
+     * 查询房间在线人数（按 session 去重后的数量）
+     *
+     * @param roomId 直播间ID
+     * @return 在线人数
+     */
     public int getOnlineCount(Long roomId) {
         Set<String> sessions = roomSessions.get(roomId);
         return sessions == null ? 0 : sessions.size();

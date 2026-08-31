@@ -23,6 +23,17 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 
+/**
+ * 竞拍结算服务实现 — 到期关拍 + 成交判定 + 保证金处置 + 订单生成
+ *
+ * 关键设计：
+ *   1. Redis 先原子关拍（closeIfDue），拿到终态快照才落库；
+ *      未到期/已关拍返回 null，天然幂等
+ *   2. DB 已终态时二次校验：与 Redis 终态一致→幂等返回；不一致→409
+ *   3. finalizeOpenFromSnapshot CAS 落库终态快照（带版本条件），失败抛 409
+ *   4. 成交：校验中标人的 FROZEN 报名与保证金合法→释放未中标者→创建结算订单
+ *      （订单内完成保证金抵扣）；流拍：释放全部报名保证金
+ */
 @Service
 @RequiredArgsConstructor
 public class AuctionSettlementServiceImpl implements AuctionSettlementService {
@@ -33,6 +44,20 @@ public class AuctionSettlementServiceImpl implements AuctionSettlementService {
     private final DepositSettlementService depositSettlementService;
     private final OrderService orderService;
 
+    /**
+     * 结算到期拍品（事务内完成全部落库动作）
+     *
+     * 业务流程：
+     *   1. Redis closeIfDue 原子关拍，未到期返回 null
+     *   2. 行锁加载拍品；已终态时幂等返回或报冲突
+     *   3. 成交时校验中标人报名合法性（FROZEN 状态 + 保证金 ≤ 成交价）
+     *   4. CAS 落库终态快照（版本保护）
+     *   5. 流拍→释放全部保证金；成交→释放未中标者 + 创建结算订单
+     *
+     * @param itemId    拍品ID
+     * @param settledAt 结算时刻
+     * @return 成交订单；流拍/未到期返回 null
+     */
     @Override
     @Transactional
     public Order settleDueAuction(Long itemId, LocalDateTime settledAt) {
@@ -91,6 +116,14 @@ public class AuctionSettlementServiceImpl implements AuctionSettlementService {
         return orderService.createSettlementOrder(item, winner, settledAt);
     }
 
+    /**
+     * 校验成交快照与中标人报名的合法性：
+     * 出价人/价格非空且格式合法、存在 FROZEN 状态报名、保证金不超成交价
+     *
+     * @param snapshot Redis 终态快照
+     * @param frozen   当前冻结中的报名列表
+     * @return 中标人的报名记录
+     */
     private AuctionRegistration requireWinner(
             RedisAuctionSnapshot snapshot,
             List<AuctionRegistration> frozen) {
@@ -119,6 +152,12 @@ public class AuctionSettlementServiceImpl implements AuctionSettlementService {
         return winner;
     }
 
+    /**
+     * 将终态快照应用到内存实体（供后续创建订单时使用最新字段）
+     *
+     * @param item     拍品实体
+     * @param snapshot Redis 终态快照
+     */
     private void applyFinalSnapshot(
             AuctionItem item, RedisAuctionSnapshot snapshot) {
         item.setCurrentPrice(snapshot.currentPrice());
@@ -131,11 +170,23 @@ public class AuctionSettlementServiceImpl implements AuctionSettlementService {
                 ? snapshot.currentBidderId() : null);
     }
 
+    /**
+     * 判断是否可结算状态（流拍/成交，不含取消）
+     *
+     * @param status 状态码
+     * @return true=可结算
+     */
     private boolean isSettlementStatus(Integer status) {
         return status != null && (status == AuctionStatus.ENDED.getCode()
                 || status == AuctionStatus.SOLD.getCode());
     }
 
+    /**
+     * 判断是否终态（流拍/成交/取消）
+     *
+     * @param status 状态码
+     * @return true=终态
+     */
     private boolean isTerminal(Integer status) {
         return status != null && (status == AuctionStatus.ENDED.getCode()
                 || status == AuctionStatus.SOLD.getCode()

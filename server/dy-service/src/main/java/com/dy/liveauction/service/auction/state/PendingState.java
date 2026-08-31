@@ -14,6 +14,12 @@ public class PendingState implements AuctionState {
 
     static final PendingState INSTANCE = new PendingState();
 
+    /**
+     * 开始竞拍：记录开始时间，计算计划结束时间（开始时间 + 时长），置为 ACTIVE
+     *
+     * @param item 拍品实体
+     * @return 下一状态 ActiveState
+     */
     @Override
     public AuctionState start(AuctionItem item) {
         item.setStartTime(LocalDateTime.now());
@@ -23,6 +29,13 @@ public class PendingState implements AuctionState {
         return ActiveState.INSTANCE;
     }
 
+    /**
+     * 取消竞拍：记录取消原因，置为 CANCELLED
+     *
+     * @param item   拍品实体
+     * @param reason 取消原因
+     * @return 下一状态 CancelledState
+     */
     @Override
     public AuctionState cancel(AuctionItem item, String reason) {
         item.setCancelReason(reason);

@@ -1,6 +1,7 @@
 package com.dy.liveauction.service.auction.mq;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -25,6 +26,7 @@ public class BidOutboxRelay {
     private final LongSupplier clock;
     private final Supplier<String> tokenFactory;
 
+    @Autowired
     public BidOutboxRelay(
             RedisBidOutbox outbox,
             ConfirmedRabbitPublisher publisher,

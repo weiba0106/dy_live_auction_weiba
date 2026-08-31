@@ -1,0 +1,270 @@
+.auction-detail-page {
+  max-width: 1320px;
+  margin: 0 auto;
+  color: #17293b;
+  text-align: left;
+}
+
+.auction-detail-hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 26px;
+  overflow: hidden;
+  margin-bottom: 18px;
+  padding: 22px;
+  border: 1px solid #e4ddd1;
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 92% 0%, rgba(217, 181, 111, 0.16), transparent 20rem),
+    #fffefa;
+  box-shadow: 0 14px 38px rgba(27, 48, 62, 0.065);
+}
+
+.auction-detail-hero::after {
+  position: absolute;
+  right: -85px;
+  bottom: -125px;
+  width: 250px;
+  height: 250px;
+  border: 1px solid rgba(181, 142, 76, 0.15);
+  border-radius: 50%;
+  content: '';
+  pointer-events: none;
+}
+
+.hero-product-image {
+  display: grid;
+  min-height: 184px;
+  place-items: center;
+  border: 1px solid #e7dfd2;
+  border-radius: 14px;
+  color: #b18a4b;
+  background:
+    linear-gradient(145deg, rgba(245, 238, 224, 0.4), rgba(229, 220, 202, 0.72)) center / cover;
+  background-position: center;
+  background-size: cover;
+  font-size: 34px;
+}
+
+.hero-content {
+  position: relative;
+  z-index: 1;
+  align-self: center;
+  min-width: 0;
+}
+
+.back-button {
+  margin-bottom: 16px;
+  padding-inline: 0;
+  color: #657582 !important;
+}
+
+.back-button:hover {
+  color: #28745a !important;
+}
+
+.hero-meta {
+  display: flex;
+  margin-bottom: 7px;
+}
+
+.hero-title {
+  margin: 3px 0 8px !important;
+  color: #102b40 !important;
+  font-family: Georgia, 'Songti SC', serif;
+  font-weight: 700 !important;
+  letter-spacing: 0.02em;
+}
+
+.hero-description {
+  max-width: 640px;
+  margin-bottom: 0 !important;
+  color: #6d7881 !important;
+  line-height: 1.75;
+}
+
+.hero-price {
+  position: relative;
+  z-index: 1;
+  align-self: center;
+  min-width: 190px;
+  padding-left: 28px;
+  border-left: 1px solid #e8e0d5;
+  text-align: right;
+}
+
+.hero-price h1 {
+  margin: 4px 0;
+  color: #28745a;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: clamp(30px, 4vw, 44px);
+  letter-spacing: -1px;
+}
+
+.winner-alert {
+  margin-bottom: 16px;
+  border-radius: 12px;
+}
+
+.stat-grid {
+  margin-bottom: 18px;
+}
+
+.stat-card,
+.auction-section {
+  height: 100%;
+  border: 1px solid #e5ded2 !important;
+  border-radius: 14px !important;
+  background: #fffefa !important;
+  box-shadow: 0 10px 28px rgba(27, 48, 62, 0.045);
+}
+
+.stat-card .ant-statistic-title {
+  color: #74808a;
+}
+
+.stat-card .ant-statistic-content {
+  color: #172f42;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 22px;
+}
+
+.stat-card .ant-statistic-content-prefix {
+  color: #b38b4e;
+  font-size: 17px;
+}
+
+.auction-section .ant-card-head {
+  border-bottom-color: #ebe4d9;
+}
+
+.auction-section .ant-card-head-title {
+  color: #183246;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.winner-card {
+  background:
+    radial-gradient(circle at 50% 0%, rgba(217, 181, 111, 0.15), transparent 11rem),
+    #fffefa !important;
+}
+
+.winner-card-sold {
+  border-color: rgba(40, 116, 90, 0.28) !important;
+  background:
+    linear-gradient(150deg, rgba(236, 246, 240, 0.96), rgba(255, 254, 250, 0.98)) !important;
+}
+
+.winner-icon {
+  color: #bd934f;
+}
+
+.winner-content {
+  display: flex;
+  min-height: 190px;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 7px;
+  text-align: center;
+}
+
+.winner-content h3 {
+  margin: 5px 0 0;
+  color: #173145;
+  font-family: Georgia, 'Songti SC', serif;
+}
+
+.winner-avatar {
+  color: #fff;
+  background: linear-gradient(135deg, #a98245, #d4b06b);
+  box-shadow: 0 8px 24px rgba(164, 126, 66, 0.2);
+}
+
+.empty-winner {
+  display: flex;
+  min-height: 190px;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 12px;
+  color: #cfc5b5;
+  font-size: 34px;
+}
+
+.empty-winner span {
+  font-size: 14px;
+}
+
+.timeline-card {
+  margin-top: 18px;
+}
+
+.timeline-card .ant-timeline {
+  display: flex;
+  margin: 4px 0 0;
+}
+
+.timeline-card .ant-timeline-item {
+  flex: 1;
+  min-height: 58px;
+  padding-bottom: 0;
+}
+
+.timeline-card .ant-timeline-item-tail {
+  inset-inline-start: 6px;
+  width: calc(100% - 6px);
+  height: 1px;
+  background: #ded6ca;
+}
+
+.timeline-card .ant-timeline-item-head {
+  background: #fffefa;
+}
+
+.loading-card {
+  min-height: 420px;
+}
+
+@media (max-width: 980px) {
+  .auction-detail-hero {
+    grid-template-columns: 160px minmax(0, 1fr);
+  }
+
+  .hero-price {
+    grid-column: 1 / -1;
+    padding: 16px 0 0;
+    border-top: 1px solid #e8e0d5;
+    border-left: 0;
+    text-align: left;
+  }
+}
+
+@media (max-width: 640px) {
+  .auction-detail-hero {
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+  }
+
+  .hero-product-image {
+    min-height: 210px;
+  }
+
+  .timeline-card .ant-timeline {
+    display: block;
+  }
+
+  .timeline-card .ant-timeline-item {
+    min-height: 62px;
+  }
+
+  .timeline-card .ant-timeline-item-tail {
+    inset-inline-start: 6px;
+    width: 1px;
+    height: calc(100% - 6px);
+  }
+}

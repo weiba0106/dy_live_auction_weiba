@@ -31,12 +31,21 @@ export default function App() {
     <ConfigProvider
       locale={zhCN}
       theme={{
-        algorithm: theme.darkAlgorithm,
+        algorithm: theme.defaultAlgorithm,
         token: {
-          colorPrimary: '#fe2c55',
-          colorBgContainer: '#1c1c1e',
-          colorBgLayout: '#0f0f0f',
-          borderRadius: 8,
+          colorPrimary: '#28745a',
+          colorInfo: '#28745a',
+          colorSuccess: '#3f7f66',
+          colorWarning: '#b68843',
+          colorError: '#b84c48',
+          colorText: '#17293b',
+          colorTextSecondary: '#697582',
+          colorBgBase: '#fbf8f1',
+          colorBgContainer: '#fffdf9',
+          colorBgLayout: '#f3f0e8',
+          colorBorderSecondary: '#e7e0d4',
+          borderRadius: 12,
+          fontFamily: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif',
         },
       }}
     >

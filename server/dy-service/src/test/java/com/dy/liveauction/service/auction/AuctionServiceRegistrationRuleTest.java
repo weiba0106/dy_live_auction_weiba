@@ -1,6 +1,7 @@
 package com.dy.liveauction.service.auction;
 
 import com.dy.liveauction.dao.entity.AuctionItem;
+import com.dy.liveauction.dao.entity.User;
 import com.dy.liveauction.common.exception.BizException;
 import com.dy.liveauction.common.enums.RegistrationStatus;
 import com.dy.liveauction.dao.mapper.AuctionItemMapper;
@@ -120,9 +121,57 @@ class AuctionServiceRegistrationRuleTest {
         verify(itemMapper, times(2)).selectById(7L);
     }
 
+    @Test
+    void merchantDetailExposesSoldWinnerNameAndId() {
+        AuctionItemMapper itemMapper = mock(AuctionItemMapper.class);
+        AuctionRegistrationService registrationService = mock(AuctionRegistrationService.class);
+        UserMapper userMapper = mock(UserMapper.class);
+        AuctionItem sold = pendingItem();
+        sold.setStatus(4);
+        sold.setCurrentBidderId(9L);
+        sold.setWinnerId(9L);
+        when(itemMapper.selectById(7L)).thenReturn(sold);
+        User winner = new User();
+        winner.setId(9L);
+        winner.setNickname("竞拍赢家");
+        when(userMapper.selectById(9L)).thenReturn(winner);
+
+        AuctionDetailVO detail = service(itemMapper, registrationService, userMapper)
+                .getMerchantDetail(7L, 3L);
+
+        assertThat(detail.getCurrentBidderId()).isEqualTo(9L);
+        assertThat(detail.getCurrentBidderName()).isEqualTo("竞拍赢家");
+        assertThat(detail.getWinnerId()).isEqualTo(9L);
+        assertThat(detail.getWinnerName()).isEqualTo("竞拍赢家");
+        verify(userMapper).selectById(9L);
+    }
+
+    @Test
+    void merchantDetailFallsBackToBidderIdForLegacySoldAuction() {
+        AuctionItemMapper itemMapper = mock(AuctionItemMapper.class);
+        AuctionRegistrationService registrationService = mock(AuctionRegistrationService.class);
+        UserMapper userMapper = mock(UserMapper.class);
+        AuctionItem sold = pendingItem();
+        sold.setStatus(4);
+        sold.setCurrentBidderId(11L);
+        when(itemMapper.selectById(7L)).thenReturn(sold);
+
+        AuctionDetailVO detail = service(itemMapper, registrationService, userMapper)
+                .getMerchantDetail(7L, 3L);
+
+        assertThat(detail.getWinnerId()).isEqualTo(11L);
+        assertThat(detail.getWinnerName()).isEqualTo("用户 #11");
+    }
+
     private AuctionServiceImpl service(AuctionItemMapper itemMapper, AuctionRegistrationService registrationService) {
+        return service(itemMapper, registrationService, mock(UserMapper.class));
+    }
+
+    private AuctionServiceImpl service(AuctionItemMapper itemMapper,
+                                       AuctionRegistrationService registrationService,
+                                       UserMapper userMapper) {
         return new AuctionServiceImpl(itemMapper, mock(LiveRoomMapper.class),
-                mock(UserMapper.class), mock(BidMapper.class), mock(AuctionWsBroadcaster.class),
+                userMapper, mock(BidMapper.class), mock(AuctionWsBroadcaster.class),
                 mock(CacheService.class), mock(RedisBidAdjudicator.class),
                 mock(ApplicationEventPublisher.class), new AuctionRuleValidator(), registrationService,
                 mock(AuctionCancellationPersistenceService.class),

@@ -1,9 +1,11 @@
 import { useEffect } from 'react'
 import { Button, Form, Input, Tabs, message } from 'antd'
+import { CrownOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from '../../stores/auth'
 import { authApi } from '../../api/auth'
 import type { LoginRequest, LoginResponse } from '../../types'
+import './style.css'
 
 interface RegisterForm {
   username: string
@@ -59,9 +61,14 @@ export default function LoginPage() {
   }
 
   return (
-    <div style={{ maxWidth: 400, margin: '100px auto' }}>
-      <h2 style={{ textAlign: 'center' }}>直播竞拍管理后台</h2>
-      <Tabs
+    <main className="merchant-login-page">
+      <section className="merchant-login-card">
+        <div className="merchant-login-brand">
+          <span><CrownOutlined /></span>
+          <h1>雅拍商家中心</h1>
+          <p>管理直播、竞拍成交与订单履约</p>
+        </div>
+        <Tabs
         items={[
           {
             key: 'login',
@@ -97,7 +104,8 @@ export default function LoginPage() {
             ),
           },
         ]}
-      />
-    </div>
+        />
+      </section>
+    </main>
   )
 }

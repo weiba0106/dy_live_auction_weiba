@@ -498,3 +498,205 @@
     flex-direction: column;
   }
 }
+
+/* 方案 B：雅致拍卖行 */
+.auction-room {
+  color: #172d40;
+  background:
+    radial-gradient(circle at 50% -12%, rgba(217, 181, 111, 0.17), transparent 34rem),
+    #f5f1e9;
+}
+
+.auction-room--loading {
+  color: #73808a;
+}
+
+.auction-hero {
+  max-width: 1080px;
+  border-radius: 0 0 30px 30px;
+  background: #0d2940;
+  box-shadow: 0 26px 64px rgba(25, 48, 62, 0.16);
+}
+
+.auction-video--empty {
+  color: rgba(255, 255, 255, 0.72);
+  background:
+    radial-gradient(circle at 75% 0%, rgba(217, 181, 111, 0.22), transparent 22rem),
+    linear-gradient(145deg, #173c53, #0c263b);
+}
+
+.auction-video--empty span,
+.auction-kicker,
+.auction-section-heading span,
+.registration-eyebrow,
+.bid-dialog__eyebrow {
+  color: #b58a48;
+}
+
+.auction-live-pill {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(10, 37, 56, 0.78);
+}
+
+.auction-live-dot {
+  background: #61a27f;
+  box-shadow: 0 0 0 5px rgba(97, 162, 127, 0.18);
+}
+
+.auction-content {
+  width: min(1080px, calc(100% - 32px));
+  padding-top: 34px;
+}
+
+.auction-section-heading h2 {
+  color: #132e42;
+  font-family: Georgia, 'Songti SC', serif;
+  letter-spacing: 0.02em;
+}
+
+.auction-card {
+  border-color: #e3dccf;
+  background: rgba(255, 254, 250, 0.96);
+  box-shadow: 0 14px 36px rgba(27, 48, 62, 0.07);
+}
+
+.auction-card:hover {
+  border-color: #d3c7b6;
+  box-shadow: 0 18px 42px rgba(27, 48, 62, 0.1);
+}
+
+.auction-card--active {
+  border-color: rgba(40, 116, 90, 0.35);
+  box-shadow: 0 18px 46px rgba(40, 116, 90, 0.09);
+}
+
+.auction-card__image {
+  border-color: #e5ded2;
+  color: #a68a5c;
+  background: linear-gradient(145deg, #f3eee4, #e8e0d2) center / cover;
+}
+
+.auction-card__title h3 {
+  color: #142f43;
+}
+
+.auction-card__summary > p {
+  color: #7d878e;
+}
+
+.auction-price-row span {
+  color: #8a9298;
+}
+
+.auction-price-row strong {
+  color: #28745a;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+
+.auction-price-row b {
+  color: #344a59;
+}
+
+.auction-price-row .countdown {
+  color: #a37736;
+}
+
+.auction-price-row .countdown-urgent {
+  color: #b84c48;
+}
+
+.price-flash {
+  color: #195f49 !important;
+  text-shadow: 0 0 18px rgba(40, 116, 90, 0.26);
+}
+
+.auction-bid-button,
+.registration-panel__heading .ant-btn,
+.bid-dialog > .ant-btn {
+  color: #fff;
+  background: linear-gradient(135deg, #28745a, #3e8469);
+  box-shadow: 0 9px 22px rgba(40, 116, 90, 0.2);
+}
+
+.registration-panel {
+  border-top-color: #e6dfd4;
+  background: linear-gradient(120deg, #f1f6f2, #fbf5e9);
+}
+
+.registration-panel h4,
+.registration-metrics strong {
+  color: #173247;
+}
+
+.registration-metrics > div {
+  border-color: #e2ddd3;
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.registration-metrics span,
+.registration-metrics small {
+  color: #7c878e;
+}
+
+.auction-card__footer {
+  border-top-color: #e8e1d6;
+  background: #faf7f0;
+}
+
+.eligible {
+  color: #28745a;
+}
+
+.ineligible {
+  color: #a67432;
+}
+
+.auction-ranking span {
+  color: #5f6f79;
+  background: #efeae1;
+}
+
+.auction-error {
+  border-color: rgba(184, 76, 72, 0.2);
+  color: #91413d;
+  background: #fbefed;
+}
+
+.auction-bid-modal .ant-modal-content {
+  border-color: #e3dccf;
+  background: #fffefa;
+  box-shadow: 0 28px 80px rgba(24, 48, 63, 0.18);
+}
+
+.bid-dialog h3 {
+  color: #142f43;
+  font-family: Georgia, 'Songti SC', serif;
+}
+
+.bid-dialog > p,
+.bid-dialog__price span,
+.bid-dialog label,
+.bid-dialog label small,
+.bid-dialog__note {
+  color: #77838c;
+}
+
+.bid-dialog__price {
+  border-color: rgba(40, 116, 90, 0.2);
+  background: #edf5f0;
+}
+
+.bid-dialog__price strong {
+  color: #28745a;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+
+@media (max-width: 720px) {
+  .auction-hero {
+    border-radius: 0 0 24px 24px;
+  }
+
+  .auction-content {
+    width: min(100% - 22px, 1080px);
+  }
+}
